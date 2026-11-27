@@ -1,0 +1,15 @@
+.hvigor/
+.idea/
+.ohpm/
+build/
+oh_modules/
+local.properties
+*.p12
+*.p7b
+material/
+.bitfun/
+/build-profile.json5
+/.local-backup/
+*.cer
+*.jks
+*.keystore

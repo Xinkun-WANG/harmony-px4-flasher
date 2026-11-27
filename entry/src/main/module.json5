@@ -1,0 +1,24 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [{
+      "name": "EntryAbility",
+      "srcEntry": "./ets/entryability/EntryAbility.ets",
+      "label": "$string:entry_name",
+      "icon": "$media:app_icon",
+      "startWindowIcon": "$media:app_icon",
+      "startWindowBackground": "$color:start_window_background",
+      "exported": true,
+      "skills": [{
+        "entities": ["entity.system.home"],
+        "actions": ["ohos.want.action.home"]
+      }]
+    }]
+  }
+}
