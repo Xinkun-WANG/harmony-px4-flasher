@@ -8,6 +8,10 @@ export interface HarmonyTransport extends SerialTransport {
   close(): Promise<void>;
 }
 
+export interface UsbLogTransport extends HarmonyTransport {
+  takeStreamDiagnostics(): string;
+}
+
 export class HarmonySerial implements HarmonyTransport {
   private portId: number;
 
@@ -97,7 +101,7 @@ export class SystemSerial implements HarmonyTransport {
     if (this.closed || this.overflow || data.length === 0) {
       return;
     }
-    if (this.received.length + data.length > 65536) {
+    if (this.received.length + data.length > 4 * 1024 * 1024) {
       this.overflow = true;
     } else {
       const next = new Uint8Array(this.received.length + data.length);

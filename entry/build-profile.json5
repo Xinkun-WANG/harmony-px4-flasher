@@ -1,4 +1,13 @@
 {
   "apiType": "stageMode",
+  "buildOption": {
+    "externalNativeOptions": {
+      "path": "./src/main/cpp/CMakeLists.txt",
+      "abiFilters": ["arm64-v8a", "x86_64"]
+    },
+    "sourceOption": {
+      "workers": ["./src/main/ets/workers/UsbLogWorker.ets"]
+    }
+  },
   "targets": [{ "name": "default" }]
 }

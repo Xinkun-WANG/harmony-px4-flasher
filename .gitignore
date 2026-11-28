@@ -1,4 +1,5 @@
 .hvigor/
+.cxx/
 .idea/
 .ohpm/
 build/

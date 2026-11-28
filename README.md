@@ -22,19 +22,38 @@
 
 如果连接了多块飞控，可以断开多余设备或在 **连接设置** 指定端口。使用旧版 USB 串口或系统串口时，可以先手动请求进入引导程序，刷新并选择重新出现的端口。目前只有 v6X 经过真机烧录验证，其余目标已通过模拟测试，首次用于其他板卡时应保留完整日志。
 
+## 日志下载
+
+1. 保持飞控运行 PX4、处于未解锁状态，并安装存有日志的 SD 卡。日志下载不会进入引导程序。
+2. 打开 **飞行日志** 页面。应用通过 MAVLink 2 FTP 读取 `/fs/microsd/log`，并在固件支持时回退到 `@MAV_LOG`，在可滚动列表中显示 `.ulg` 文件。点击整行任意位置即可勾选或取消，不必点击圆圈。
+3. 勾选日志，或使用 **全选**、**清空选择**。点击 **下载所选 (数量)** 后选择保存位置。多个文件会复用同一次飞控连接依次下载。默认文件名使用列表序号和开始时间，例如 `log 3-2026-09-21_07_34_37.ulg`。时间未知时使用 `log 3-未知.ulg`。
+4. 下载过程中显示当前文件路径、当前文件已接收字节数和批量总进度。页面每秒刷新批量平均速度，并据此估算完成全部所选日志还需多久。下载详情默认收起，可以点击 **取消批量下载**。
+5. USB 直连下载 256 KiB 及以上的文件时，会核对 PX4 日志索引和文件样本，再用 `LOG_DATA` 试传约 64 KiB。已收到区间至少 95% 时，应用会给补包留至少 2 秒。试传成功后，后续区间可在短暂停顿后继续补读。
+6. FTP Burst 下载按 FTP 序号识别结束包，按偏移写入乱序数据，并用 ReadFile 补齐缺块。飞控报告 FTP 会话失效时，应用最多重开 3 次，复核文件大小后从原位置继续。
+
+列表从 `1` 开始编号，显示记录开始时间和文件大小。日志按文件名里的记录开始时间从旧到新排列。`sess…/log….ulg` 的时间显示为「未知」，按会话号和文件号升序排列。两种命名混排时用飞控返回的目录顺序作为相对位置的参考。
+
+USB 直连下载默认使用 **原生批量**。接收线程在内核中排队 16 个 Bulk IN 请求，将数据合并成批次交给 ArkTS。收到心跳后，应用会等待第一条 MAVLink FTP 命令的应答，确认收发后才开始写日志。下载详情中的 `USB · 原生 Bulk IN` 显示内核接收次数和交付 ArkTS 的批次，`LOG_DATA 诊断` 记录首轮有效速度。
+
+在下载按钮旁的 **USB 接收** 下拉框中也可手动选择 **原版单请求**、**异步 1 个** 或 **异步 4 个**。原生和异步模式每批使用一个新 Worker，结束时先释放 USB，再等 Worker 退出。启动或传输失败时结束下载并记录原因。原版单请求使用 16 KiB 后台预读，`LOG_DATA` 失败时保留已验证的数据并用 FTP 续传。原生模式异常退出后如 USB 未恢复，可重新插拔飞控。
+
+点击 **清空全部日志** 后，确认要清空的飞控。应用通过 PX4 的 `LOG_ERASE` 命令删除该飞控 SD 卡里的全部飞行日志，并重新读取日志目录核对结果。此操作无法撤销。
+
+请求 `LOG_ENTRY` 时，PX4 会刷新自己的日志索引。正在写入的日志应等其正常关闭后再下载。取消或失败时，已完成的文件保留，当前文件可能不完整。PX4 FTP 通常只有一个会话，避免其他地面站同时执行文件传输。下载后的 `.ulg` 可用于 PX4 Flight Review 或 `pyulog` 分析。
+
 ## 离线检查
 
-离线测试使用模拟串口和虚拟时钟，覆盖分段读写、多板卡目标与 USB 匹配、板号和容量不符、非 v6X 完整模拟烧录、CRC 错误、MAVLink 解锁状态及 5 秒连接重试。传入本机固件路径时，也会校验这份固件的解压长度和 CRC。需要 Node.js 22 或以上，以及 TypeScript 5.9。
+离线测试使用模拟串口、模拟 MAVLink FTP 服务和虚拟时钟，覆盖烧录协议、多板卡目标与 USB 匹配、5 秒连接重试、FTP 目录枚举、突发分块丢包与乱序补读、顺序读回退、命令重传及取消。传入本机固件路径时，也会校验这份固件的解压长度和 CRC；文件不存在时该可选测试会跳过。需要 Node.js 22 或以上，以及 TypeScript 5.9。
 
 ```sh
 px4_test_build="$(mktemp -d)"
 npx --yes --package typescript@5.9.3 tsc --strict --target ES2022 --module commonjs \
   --outDir "$px4_test_build" entry/src/main/ets/px4/Protocol.ts entry/src/main/ets/px4/Mavlink.ts \
-  entry/src/main/ets/px4/Workflow.ts
+  entry/src/main/ets/px4/Workflow.ts entry/src/main/ets/px4/MavlinkFtp.ts
 
 PX4_TEST_BUILD="$px4_test_build" \
   PX4_FIRMWARE=/storage/Users/currentUser/IDEProjects/px4_fmu-v6x_default.px4 \
-  node --test tests/protocol.test.cjs
+  node --test tests/protocol.test.cjs tests/ftp.test.cjs
 ```
 
-[鸿蒙串口 API](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-serialmanager/) · [PX4 官方烧录协议实现](https://github.com/PX4/PX4-Autopilot/blob/main/Tools/px4_uploader.py) · [PX4 官方板号表](https://github.com/PX4/PX4-Bootloader/blob/main/board_types.txt)
+[鸿蒙串口 API](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-serialmanager/) · [PX4 官方烧录协议实现](https://github.com/PX4/PX4-Autopilot/blob/main/Tools/px4_uploader.py) · [PX4 官方板号表](https://github.com/PX4/PX4-Bootloader/blob/main/board_types.txt) · [MAVLink FTP 协议](https://mavlink.io/en/services/ftp.html)

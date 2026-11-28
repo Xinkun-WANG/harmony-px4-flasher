@@ -1,6 +1,73 @@
 import { BusinessError, usbManager } from '@kit.BasicServicesKit';
-import type { HarmonyTransport } from './Harmony';
+import type { UsbLogTransport } from './Harmony';
 import { isSupportedPx4Usb } from './Workflow';
+
+const STREAM_READ_BYTES = 16 * 1024;
+const STREAM_READ_TIMEOUT_MS = 250;
+const STREAM_QUEUE_LIMIT = 4 * 1024 * 1024;
+const STREAM_ASYNC_DEPTH = 4;
+const STREAM_CALLBACK_WATCHDOG_MS = 1250;
+const EMPTY_USB_USER_DATA = new Uint8Array(0);
+
+export enum UsbLogReadMode {
+  Bulk,
+  AsyncSingle,
+  AsyncQueued,
+  Native,
+}
+
+export function usbLogReadModeLabel(mode: UsbLogReadMode): string {
+  switch (mode) {
+    case UsbLogReadMode.AsyncSingle: return '异步 1 个';
+    case UsbLogReadMode.AsyncQueued: return `异步 ${STREAM_ASYNC_DEPTH} 个`;
+    case UsbLogReadMode.Native: return '原生批量';
+    default: return '原版单请求';
+  }
+}
+
+interface AsyncReadResult {
+  count: number;
+  ended: number;
+  timedOut: boolean;
+  error?: Error;
+}
+
+interface PendingUsbRead {
+  slot: AsyncReadSlot;
+  started: number;
+  completion: Promise<AsyncReadResult>;
+}
+
+class AsyncReadSlot {
+  readonly buffer: Uint8Array;
+  onComplete?: (result: AsyncReadResult) => void;
+
+  constructor(size: number) {
+    this.buffer = new Uint8Array(size);
+  }
+
+  readonly callback = (error: BusinessError, result: usbManager.SubmitTransferCallback): void => {
+    const ended = Date.now();
+    const count = result?.actualLength ?? 0;
+    const status = result?.status;
+    const timedOut = status === usbManager.UsbTransferStatus.TRANSFER_TIMED_OUT;
+    if (!Number.isInteger(count) || count < 0 || count > this.buffer.length) {
+      const failure = new Error(`USB 异步 Bulk IN 返回无效长度 ${count}。`);
+      this.finish({ count: 0, ended, timedOut: false, error: failure });
+    } else if (!timedOut && (error || status !== usbManager.UsbTransferStatus.TRANSFER_COMPLETED)) {
+      const failure = error ?? new Error(`USB 异步 Bulk IN 返回状态 ${status}。`);
+      this.finish({ count: 0, ended, timedOut: false, error: failure });
+    } else {
+      this.finish({ count, ended, timedOut });
+    }
+  };
+
+  finish(result: AsyncReadResult): void {
+    const complete = this.onComplete;
+    this.onComplete = undefined;
+    complete?.(result);
+  }
+}
 
 interface CdcInterfaces {
   control: usbManager.USBInterface;
@@ -13,7 +80,7 @@ export function findPx4Devices(): Readonly<usbManager.USBDevice>[] {
   return usbManager.getDevices().filter(device => isSupportedPx4Usb(device));
 }
 
-function cdcInterfaces(device: usbManager.USBDevice): CdcInterfaces {
+export function cdcInterfaces(device: usbManager.USBDevice): CdcInterfaces {
   // Supported PX4 flight stacks and bootloaders expose one CDC ACM function.
   if (device.configs.length !== 1) {
     throw new Error('PX4 USB 配置数量异常。');
@@ -36,16 +103,40 @@ function cdcInterfaces(device: usbManager.USBDevice): CdcInterfaces {
   return { control: controls[0], data, input, output };
 }
 
-export class UsbCdc implements HarmonyTransport {
+export class UsbCdc implements UsbLogTransport {
   private pipe: usbManager.USBDevicePipe;
   private cdc: CdcInterfaces;
   private claimed: usbManager.USBInterface[] = [];
   private received: Uint8Array = new Uint8Array(0);
   private closed: boolean = false;
+  private streaming: boolean = false;
+  private streamTask?: Promise<void>;
+  private streamMode: UsbLogReadMode = UsbLogReadMode.Bulk;
+  private streamInFlight: number = 0;
+  private streamInFlightPeak: number = 0;
+  private streamQueue: Uint8Array[] = [];
+  private streamHead: number = 0;
+  private streamOffset: number = 0;
+  private streamBytes: number = 0;
+  private streamError?: Error;
+  private streamNotify?: () => void;
+  private streamReads: number = 0;
+  private streamReadBytes: number = 0;
+  private streamTimeouts: number = 0;
+  private streamReadMs: number = 0;
+  private streamReadGapMs: number = 0;
+  private streamPeakBytes: number = 0;
+  private streamLastReadEnd?: number;
 
   private constructor(pipe: usbManager.USBDevicePipe, cdc: CdcInterfaces) {
     this.pipe = pipe;
     this.cdc = cdc;
+  }
+
+  static async ensureAccess(name: string): Promise<void> {
+    if (!usbManager.hasRight(name) && !await usbManager.requestRight(name)) {
+      throw new Error('未获得设备访问授权。');
+    }
   }
 
   static async connect(device: usbManager.USBDevice): Promise<UsbCdc> {
@@ -59,9 +150,7 @@ export class UsbCdc implements HarmonyTransport {
     let session: UsbCdc | undefined;
     let step = '申请 USB 设备访问';
     try {
-      if (!usbManager.hasRight(current.name) && !await usbManager.requestRight(current.name)) {
-        throw new Error('未获得设备访问授权。');
-      }
+      await UsbCdc.ensureAccess(current.name);
       step = '打开 USB 设备';
       session = new UsbCdc(usbManager.connectDevice(current), cdc);
 
@@ -110,13 +199,250 @@ export class UsbCdc implements HarmonyTransport {
     }
   }
 
+  startStreaming(mode: UsbLogReadMode = UsbLogReadMode.Bulk): void {
+    if (this.closed || this.streaming) {
+      return;
+    }
+    if (mode !== UsbLogReadMode.Bulk && typeof usbManager.usbSubmitTransfer !== 'function') {
+      throw new Error('当前系统未提供异步 Bulk IN。请在 USB 接收模式中选择原版单请求。');
+    }
+    this.streamMode = mode;
+    this.streaming = true;
+    this.streamTask = this.streamLoop();
+  }
+
+  takeStreamDiagnostics(): string {
+    const wait = this.streamMode === UsbLogReadMode.Bulk ?
+      `调用内 ${this.streamReadMs} ms · 调用间隔累计 ${this.streamReadGapMs} ms` :
+      `请求等待累计 ${this.streamReadMs} ms（可重叠） · 待完成请求峰值 ${this.streamInFlightPeak}`;
+    const result = `USB · Bulk IN · ${this.streamReadBytes} 字节 / ${this.streamReads} 次读取` +
+      ` · 超时 ${this.streamTimeouts} 次 · ${usbLogReadModeLabel(this.streamMode)} · ${wait}` +
+      ` · 接收队列峰值 ${this.streamPeakBytes} 字节` +
+      ` · 端点包长 ${this.cdc.input.maxPacketSize} 字节`;
+    this.streamReads = 0;
+    this.streamReadBytes = 0;
+    this.streamTimeouts = 0;
+    this.streamReadMs = 0;
+    this.streamReadGapMs = 0;
+    this.streamPeakBytes = this.streamBytes;
+    this.streamLastReadEnd = undefined;
+    this.streamInFlightPeak = this.streamInFlight;
+    return result;
+  }
+
+  private async streamLoop(): Promise<void> {
+    try {
+      if (this.streamMode === UsbLogReadMode.Bulk) {
+        await this.streamBulkReads();
+      } else {
+        await this.streamAsyncReads(this.streamMode === UsbLogReadMode.AsyncSingle ? 1 : STREAM_ASYNC_DEPTH);
+      }
+    } catch (error) {
+      if (!this.closed) {
+        this.streamError = error as Error;
+        this.notifyStream();
+      }
+    }
+  }
+
+  private async streamBulkReads(): Promise<void> {
+    const packet = new Uint8Array(Math.max(this.cdc.input.maxPacketSize, STREAM_READ_BYTES));
+    while (!this.closed) {
+      if (this.streamBytes >= STREAM_QUEUE_LIMIT) {
+        await new Promise<void>(resolve => setTimeout(resolve, 5));
+        continue;
+      }
+      const started = Date.now();
+      if (this.streamLastReadEnd !== undefined) {
+        this.streamReadGapMs += started - this.streamLastReadEnd;
+      }
+      const count = await usbManager.bulkTransfer(this.pipe, this.cdc.input, packet, STREAM_READ_TIMEOUT_MS);
+      if (this.closed) {
+        break;
+      }
+      this.streamLastReadEnd = Date.now();
+      const readMs = this.streamLastReadEnd - started;
+      const timedOut = count === -1 && readMs >= STREAM_READ_TIMEOUT_MS;
+      this.queueStreamRead(packet, timedOut ? 0 : count, readMs, timedOut);
+    }
+  }
+
+  private async streamAsyncReads(depth: number): Promise<void> {
+    const pending: PendingUsbRead[] = [];
+    const free: AsyncReadSlot[] = [];
+    for (let index = 0; index < depth; index++) {
+      free.push(new AsyncReadSlot(Math.max(this.cdc.input.maxPacketSize, STREAM_READ_BYTES)));
+    }
+    const watchdog = setInterval((): void => {
+      const now = Date.now();
+      for (const read of pending) {
+        if (now - read.started >= STREAM_CALLBACK_WATCHDOG_MS) {
+          read.slot.finish({
+            count: 0, ended: now, timedOut: false, error: new Error('USB 异步 Bulk IN 未返回完成回调。'),
+          });
+        }
+      }
+    }, STREAM_READ_TIMEOUT_MS);
+    try {
+      while (!this.closed) {
+        while (free.length > 0 && this.streamBytes < STREAM_QUEUE_LIMIT) {
+          const slot = free[free.length - 1];
+          free.pop();
+          pending.push(this.submitAsyncRead(slot));
+        }
+        if (pending.length === 0) {
+          await new Promise<void>(resolve => setTimeout(resolve, 5));
+          continue;
+        }
+        // USB carries a byte stream. Consume callbacks in submission order.
+        const read = pending[0];
+        const result = await read.completion;
+        pending.shift();
+        if (this.closed) {
+          break;
+        }
+        if (result.error) {
+          throw result.error;
+        }
+        this.queueStreamRead(read.slot.buffer, result.count, result.ended - read.started, result.timedOut);
+        free.push(read.slot);
+      }
+    } finally {
+      // Let the short USB timeout drain outstanding reads before releasing the pipe.
+      for (const read of pending) {
+        await read.completion;
+      }
+      clearInterval(watchdog);
+    }
+  }
+
+  private submitAsyncRead(slot: AsyncReadSlot): PendingUsbRead {
+    const started = Date.now();
+    const completion = new Promise<AsyncReadResult>(resolve => {
+      slot.onComplete = (result: AsyncReadResult): void => {
+        this.streamInFlight--;
+        resolve(result);
+      };
+    });
+    const transfer: usbManager.UsbDataTransferParams = {
+      devPipe: this.pipe,
+      endpoint: this.cdc.input.address,
+      flags: usbManager.UsbTransferFlags.USB_TRANSFER_FREE_TRANSFER,
+      type: usbManager.UsbEndpointTransferType.TRANSFER_TYPE_BULK,
+      timeout: STREAM_READ_TIMEOUT_MS,
+      length: slot.buffer.length,
+      buffer: slot.buffer,
+      userData: EMPTY_USB_USER_DATA,
+      isoPacketCount: 0,
+      callback: slot.callback,
+    };
+    this.streamInFlight++;
+    try {
+      usbManager.usbSubmitTransfer(transfer);
+    } catch (error) {
+      slot.finish({ count: 0, ended: Date.now(), timedOut: false, error: error as Error });
+      const failure = error as BusinessError;
+      throw new Error(`无法提交 USB 异步 Bulk IN（${failure.code ?? '未知错误'}）。${failure.message}`);
+    }
+    this.streamInFlightPeak = Math.max(this.streamInFlightPeak, this.streamInFlight);
+    return { slot, started, completion };
+  }
+
+  private queueStreamRead(packet: Uint8Array, count: number, waitMs: number, timedOut: boolean): void {
+    this.streamReads++;
+    this.streamReadMs += waitMs;
+    if (timedOut) {
+      this.streamTimeouts++;
+    }
+    if (!Number.isInteger(count) || count < 0 || count > packet.length) {
+      throw new Error(`USB Bulk IN 端点 0x${this.cdc.input.address.toString(16)} 返回 ${count}。`);
+    }
+    if (count > 0) {
+      this.streamQueue.push(packet.slice(0, count));
+      this.streamBytes += count;
+      this.streamPeakBytes = Math.max(this.streamPeakBytes, this.streamBytes);
+      this.streamReadBytes += count;
+      this.notifyStream();
+    }
+  }
+
+  private notifyStream(): void {
+    const notify = this.streamNotify;
+    this.streamNotify = undefined;
+    notify?.();
+  }
+
+  private waitForStream(timeoutMs: number): Promise<void> {
+    return new Promise<void>(resolve => {
+      let completed = false;
+      const finish = (): void => {
+        if (completed) {
+          return;
+        }
+        completed = true;
+        clearTimeout(timer);
+        if (this.streamNotify === finish) {
+          this.streamNotify = undefined;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.streamNotify = finish;
+      if (this.streamBytes > 0 || this.streamError || this.closed) {
+        finish();
+      }
+    });
+  }
+
+  private async readStreaming(buffer: Uint8Array, timeoutMs: number): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.streamBytes === 0) {
+      if (this.streamError) {
+        throw this.streamError;
+      }
+      if (this.closed) {
+        throw new Error('USB 直连已关闭。');
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return 0;
+      }
+      await this.waitForStream(remaining);
+    }
+    let count = 0;
+    while (count < buffer.length && this.streamHead < this.streamQueue.length) {
+      const packet = this.streamQueue[this.streamHead];
+      const available = packet.length - this.streamOffset;
+      const length = Math.min(buffer.length - count, available);
+      buffer.set(packet.subarray(this.streamOffset, this.streamOffset + length), count);
+      count += length;
+      this.streamOffset += length;
+      this.streamBytes -= length;
+      if (this.streamOffset === packet.length) {
+        this.streamHead++;
+        this.streamOffset = 0;
+      }
+    }
+    if (this.streamHead === this.streamQueue.length) {
+      this.streamQueue = [];
+      this.streamHead = 0;
+    } else if (this.streamHead > 64) {
+      this.streamQueue = this.streamQueue.slice(this.streamHead);
+      this.streamHead = 0;
+    }
+    return count;
+  }
+
   async read(buffer: Uint8Array, timeoutMs: number): Promise<number> {
     if (this.closed) {
       throw new Error('USB 直连已关闭。');
     }
+    if (this.streaming) {
+      return this.readStreaming(buffer, timeoutMs);
+    }
     if (this.received.length === 0) {
-      // Read one full USB packet. PX4 protocol consumers can request only one or two bytes.
-      const packet = new Uint8Array(this.cdc.input.maxPacketSize);
+      // Aggregate USB packets to reduce host API overhead during MAVLink FTP bursts.
+      const packet = new Uint8Array(Math.max(this.cdc.input.maxPacketSize, 16 * 1024));
       const start = Date.now();
       const count = await usbManager.bulkTransfer(this.pipe, this.cdc.input, packet, timeoutMs);
       if (count === -1 && Date.now() - start >= timeoutMs) {
@@ -147,7 +473,22 @@ export class UsbCdc implements HarmonyTransport {
       return;
     }
     this.closed = true;
+    const wasStreaming = this.streaming;
+    this.streaming = false;
     this.received = new Uint8Array(0);
+    this.streamQueue = [];
+    this.streamBytes = 0;
+    this.notifyStream();
+    if (this.streamMode !== UsbLogReadMode.Bulk) {
+      await this.streamTask;
+    }
+    if (wasStreaming) {
+      try {
+        await this.control(0x22, 0, new Uint8Array(0));
+      } catch {
+        // A disconnected flight controller may not receive the DTR/RTS release.
+      }
+    }
     for (let index = this.claimed.length - 1; index >= 0; index--) {
       try {
         usbManager.releaseInterface(this.pipe, this.claimed[index]);

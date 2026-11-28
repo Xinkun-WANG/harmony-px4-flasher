@@ -1,0 +1,5 @@
+{
+  "name": "libpx4_usb.so",
+  "version": "1.0.0",
+  "types": "./index.d.ts"
+}

@@ -1,5 +1,7 @@
 {
   "name": "entry",
   "version": "0.1.0",
-  "dependencies": {}
+  "dependencies": {
+    "libpx4_usb.so": "file:./src/main/cpp/types/libpx4_usb"
+  }
 }
