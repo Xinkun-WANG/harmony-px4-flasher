@@ -7,6 +7,8 @@ if (!build) {
   throw new Error('Set PX4_TEST_BUILD to the compiled protocol module directory.');
 }
 const { MavlinkFtpClient, MavlinkStreamParser, encodeMavlink2, logStartTime } = require(path.join(build, 'MavlinkFtp.js'));
+const { MavlinkParameterClient } = require(path.join(build, 'MavlinkParameters.js'));
+const { flashCrc } = require(path.join(build, 'Protocol.js'));
 
 const RESET = 2;
 const LIST = 3;
@@ -19,6 +21,7 @@ const NAK = 129;
 const CHUNK = 239;
 const LOG_DATA_BYTES = 90;
 const LOG_INDEX = '/fs/microsd/logdata.txt';
+const PARAMETER_METADATA = '/etc/extras/parameters.json.xz';
 const LOG_ERASE = 121;
 
 function heartbeat(armed = false) {
@@ -93,6 +96,9 @@ class MockFtpServer {
   }
 
   ftpFile(path) {
+    if (path === this.options.metadata?.generalPath) {
+      return this.options.metadata.general;
+    }
     return path === this.path ? this.image : undefined;
   }
 
@@ -121,6 +127,10 @@ class MockFtpServer {
     }
     if (request.opcode === OPEN) {
       this.openAttempts++;
+      if (this.options.occupied && this.resetCount === 0) {
+        this.nak(request, 5);
+        return;
+      }
       if (this.options.dropFirstOpen && this.openAttempts === 1) {
         return;
       }
@@ -138,6 +148,10 @@ class MockFtpServer {
     }
     if (request.opcode === READ) {
       this.readOffsets.push(request.offset);
+      if (this.options.dropFirstReadAt === request.offset && !this.droppedRead) {
+        this.droppedRead = true;
+        return;
+      }
       if (this.options.expireReadAt === request.offset && this.openAttempts === 1) {
         this.opened = undefined;
       }
@@ -220,6 +234,17 @@ class MockFtpServer {
   handleFrame(frame) {
     if (frame.messageId === 110) {
       this.handle(decodeRequest(frame));
+    } else if (frame.messageId === 76 && this.options.metadata) {
+      const view = new DataView(frame.payload.buffer, frame.payload.byteOffset, frame.payload.byteLength);
+      assert.equal(view.getUint16(28, true), 512);
+      assert.deepEqual(Array.from(frame.payload.subarray(30, 32)), [7, 1]);
+      const messageId = view.getFloat32(0, true);
+      const metadata = this.options.metadata;
+      if (messageId === metadata.messageId) {
+        const payload = new Uint8Array(messageId === 397 ? 108 : 212);
+        payload.set(Buffer.from(`mftp://${metadata.generalPath}`), messageId === 397 ? 8 : 12);
+        this.queue(encodeMavlink2(messageId, payload, this.sequence++, 7, 1));
+      }
     } else if (frame.messageId === LOG_ERASE) {
       assert.deepEqual(Array.from(frame.payload), [7, 1]);
       this.eraseCount++;
@@ -245,6 +270,86 @@ class MockFtpServer {
     return count;
   }
 }
+
+test('reads the standard PX4 metadata file on a device without component metadata discovery', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const bytes = new Uint8Array(CHUNK * 2 + 15).map((_, index) => index % 251);
+  const server = new MockFtpServer(bytes, { onIdle: timeout => { now += timeout; } });
+  server.path = PARAMETER_METADATA;
+  const client = new MavlinkFtpClient(server);
+  assert.deepEqual(await client.readParameterMetadata(7, data => Buffer.from(data).toString('utf8')), bytes);
+  assert.deepEqual(server.readOffsets, [0, CHUNK, CHUNK * 2]);
+  assert.equal(server.terminateCount, 1);
+  assert.equal(server.resetCount, 0);
+});
+
+test('a missing PX4 parameter metadata file does not close another FTP session', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const server = new MockFtpServer(new Uint8Array(10), { onIdle: timeout => { now += timeout; } });
+  const client = new MavlinkFtpClient(server);
+  await assert.rejects(client.readParameterMetadata(7, data => Buffer.from(data).toString('utf8')), /FTP 命令 4 失败/);
+  assert.equal(server.terminateCount, 0);
+  assert.equal(server.resetCount, 0);
+});
+
+for (const messageId of [397, 395]) {
+  test(`follows parameter metadata advertised by MAVLink message ${messageId} and checks its CRC`, async t => {
+    let now = 0;
+    t.mock.method(Date, 'now', () => now);
+    const content = Buffer.from('{"parameters":[{"name":"SYS_AUTOSTART","group":"System"}]}');
+    const metadata = { messageId, generalPath: '/custom/general.json', general: undefined };
+    const server = new MockFtpServer(content, { metadata, onIdle: timeout => { now += timeout; } });
+    server.path = '/custom/params.json';
+    const encodedGeneral = fileCrc => Buffer.from(JSON.stringify({ metadataTypes: [
+      { type: 4, uri: 'mftp://etc/extras/events.json.xz' },
+      { type: 1, uri: 'mftp://custom/params.json', fileCrc },
+    ] }));
+    metadata.general = encodedGeneral(flashCrc(content, content.length));
+    const decode = data => Buffer.from(data).toString('utf8');
+    assert.deepEqual(await new MavlinkFtpClient(server).readParameterMetadata(7, decode), new Uint8Array(content));
+    assert.equal(server.terminateCount, 2);
+    metadata.general = encodedGeneral(0);
+    server.queue(heartbeat());
+    await assert.rejects(new MavlinkFtpClient(server).readParameterMetadata(7, decode), /CRC 校验失败/);
+  });
+}
+
+test('reuses the parameter connection and recovers a busy metadata session and one lost read', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const bytes = new Uint8Array(CHUNK + 1).fill(42);
+  const server = new MockFtpServer(bytes, {
+    occupied: true, dropFirstReadAt: CHUNK, onIdle: timeout => { now += timeout; },
+  });
+  server.path = PARAMETER_METADATA;
+  const client = new MavlinkParameterClient(server);
+  await client.connect();
+  const diagnostics = [];
+  const result = await client.readMetadata(data => Buffer.from(data).toString('utf8'),
+    line => diagnostics.push(line));
+  assert.deepEqual(result, bytes);
+  assert.equal(server.resetCount, 1);
+  assert.deepEqual(server.readOffsets, [0, CHUNK, CHUNK]);
+  assert.ok(diagnostics.some(line => line.includes('无可用会话')));
+});
+
+test('checks the standard board path when the advertised component index cannot be opened', async t => {
+  let now = 0;
+  t.mock.method(Date, 'now', () => now);
+  const bytes = Uint8Array.of(12, 34);
+  const server = new MockFtpServer(bytes, {
+    metadata: { messageId: 397, generalPath: '/missing/general.json' },
+    onIdle: timeout => { now += timeout; },
+  });
+  server.path = PARAMETER_METADATA;
+  const diagnostics = [];
+  const client = new MavlinkFtpClient(server, line => diagnostics.push(line));
+  assert.deepEqual(await client.readParameterMetadata(7, data => Buffer.from(data).toString('utf8')), bytes);
+  assert.ok(diagnostics.some(line => line.includes('组件索引读取或解析失败')));
+  assert.equal(server.terminateCount, 1);
+});
 
 class MockLogDataServer extends MockFtpServer {
   constructor(image, options = {}) {

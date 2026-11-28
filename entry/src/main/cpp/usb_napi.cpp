@@ -1,9 +1,13 @@
 #include "usb_session.h"
+#include "xz/xz.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <napi/native_api.h>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 using Session = std::shared_ptr<UsbSession>;
@@ -207,6 +211,47 @@ napi_value Diagnostics(napi_env env, napi_callback_info info)
     }
 }
 
+napi_value DecodeMetadataXz(napi_env env, napi_callback_info info)
+{
+    try {
+        napi_value args[1]{};
+        ReadArguments(env, info, args, 1);
+        napi_typedarray_type type{};
+        size_t size = 0;
+        void *data = nullptr;
+        Check(napi_get_typedarray_info(env, args[0], &type, &size, &data, nullptr, nullptr));
+        if (type != napi_uint8_array || data == nullptr || size == 0 || size > 1024 * 1024) {
+            throw std::runtime_error("PX4 参数说明的压缩文件尺寸无效");
+        }
+        static const bool checksInitialized = [] {
+            xz_crc32_init();
+            xz_crc64_init();
+            return true;
+        }();
+        (void)checksInitialized;
+        std::vector<uint8_t> output(4 * 1024 * 1024);
+        std::unique_ptr<xz_dec, decltype(&xz_dec_end)> decoder(xz_dec_init(XZ_SINGLE, 0), xz_dec_end);
+        if (!decoder) {
+            throw std::runtime_error("无法初始化 XZ 解压器");
+        }
+        xz_buf buffer{static_cast<const uint8_t *>(data), 0, size, output.data(), 0, output.size()};
+        const auto status = xz_dec_run(decoder.get(), &buffer);
+        if (status != XZ_STREAM_END) {
+            throw std::runtime_error("PX4 XZ 解压失败（状态 " + std::to_string(status) + "）");
+        }
+        const size_t padding = size - buffer.in_pos;
+        if (padding % 4 != 0 || !std::all_of(buffer.in + buffer.in_pos, buffer.in + size,
+            [](uint8_t value) { return value == 0; })) {
+            throw std::runtime_error("PX4 XZ 文件末尾数据无效");
+        }
+        napi_value result = nullptr;
+        Check(napi_create_string_utf8(env, reinterpret_cast<const char *>(output.data()), buffer.out_pos, &result));
+        return result;
+    } catch (const std::exception &error) {
+        return Throw(env, error);
+    }
+}
+
 napi_value Initialize(napi_env env, napi_value exports)
 {
     napi_property_descriptor functions[] = {
@@ -215,6 +260,7 @@ napi_value Initialize(napi_env env, napi_value exports)
         {"write", nullptr, Write, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnostics", nullptr, Diagnostics, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"decodeMetadataXz", nullptr, DecodeMetadataXz, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(functions) / sizeof(functions[0]), functions);
     return exports;

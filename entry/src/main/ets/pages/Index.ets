@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { BusinessError, pasteboard, serial, serialManager, usbManager } from '@kit.BasicServicesKit';
 import { fileUri, picker } from '@kit.CoreFileKit';
+import nativeUsb from 'libpx4_usb.so';
 import { HarmonySerial, SystemSerial } from '../px4/Harmony';
 import type { HarmonyTransport } from '../px4/Harmony';
 import { findPx4Devices, UsbCdc, UsbLogReadMode, usbLogReadModeLabel } from '../px4/UsbCdc';
@@ -11,12 +13,16 @@ import { readSelectedFirmware } from '../px4/ProjectFirmware';
 import type { SelectedFirmware } from '../px4/ProjectFirmware';
 import { logStartTime, MavlinkFtpClient } from '../px4/MavlinkFtp';
 import type { Cancellation, Px4LogFile } from '../px4/MavlinkFtp';
+import { formatParameterValue, MavlinkParameterClient, parseParameterInput, Px4ParameterType } from '../px4/MavlinkParameters';
+import type { Px4Parameter } from '../px4/MavlinkParameters';
+import { parameterGroup, parseParameterMetadata } from '../px4/ParameterMetadata';
+import type { Px4ParameterInfo } from '../px4/ParameterMetadata';
+import { NativeUsbCdc } from '../px4/NativeUsbCdc';
 import { downloadLogBatch, LogDownloadEventKind } from '../px4/LogDownload';
 import type { LogDownloadEvent } from '../px4/LogDownload';
 import { UsbLogDownloadWorker } from '../px4/UsbLogDownloadWorker';
 import { FLASH_CONNECT_RETRY_MS, FIRMWARE_TARGETS, isSupportedPx4UsbId, isUsbBootloader, isUsbFirmware, reconnectedUsb, retryFor } from '../px4/Workflow';
 
-const FRAME = '#10283A';
 const CANVAS = '#EDF3F6';
 const SURFACE = '#FFFFFF';
 const INK = '#163247';
@@ -32,6 +38,34 @@ interface PortOption {
   legacyId?: number;
   systemPort?: serial.SerialPort;
   usbDevice?: Readonly<usbManager.USBDevice>;
+}
+
+class ParameterRows implements IDataSource {
+  private items: Px4Parameter[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number {
+    return this.items.length;
+  }
+
+  getData(index: number): Px4Parameter {
+    return this.items[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (!this.listeners.includes(listener)) {
+      this.listeners.push(listener);
+    }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    this.listeners = this.listeners.filter(item => item !== listener);
+  }
+
+  replace(items: Px4Parameter[]): void {
+    this.items = items;
+    this.listeners.forEach(listener => { listener.onDataReloaded(); });
+  }
 }
 
 @Entry
@@ -59,6 +93,22 @@ struct Index {
   @State usbLogReadMode: UsbLogReadMode = UsbLogReadMode.Native;
   @State downloadedLogUri: string = '';
   @State showLogDetails: boolean = false;
+  @State parameterQuery: string = '';
+  @State parameterInput: string = '';
+  @State parameterCount: number = 0;
+  @State visibleParameterCount: number = 0;
+  @State parameterDeviceLabel: string = '';
+  @State parameterPortKey: string = '';
+  @State parameterGroupChoice: string = '';
+  @State parameterGroups: string[] = [];
+  @State parameterMetadataCount: number = 0;
+  @State parameterMetadataSource: string = '';
+  @State parameterMetadataReport: string = '';
+  @State showParameterMetadataReport: boolean = false;
+  @State parameterPageWidth: number = 0;
+  @State selectedParameter: Px4Parameter | undefined = undefined;
+  @State selectedParameterInfo: Px4ParameterInfo | undefined = undefined;
+  @State parameterEditError: string = '';
 
   private session?: HarmonyTransport;
   private portScanDetail: string = '';
@@ -68,6 +118,11 @@ struct Index {
   private logCancellation: Cancellation = { cancelled: false };
   private logWorker?: UsbLogDownloadWorker;
   private logScroller: Scroller = new Scroller();
+  private parameterRows: ParameterRows = new ParameterRows();
+  private parameters: Px4Parameter[] = [];
+  private parameterMetadata: Map<string, Px4ParameterInfo> = new Map();
+  private parameterSystemId: number = 0;
+  private parameterDialogId: number | undefined;
 
   aboutToAppear(): void {
     this.disposed = false;
@@ -122,8 +177,12 @@ struct Index {
     if (this.logText) {
       lines.push(this.logText);
     }
+    await this.copyDiagnosticText(lines.join('\n'));
+  }
+
+  private async copyDiagnosticText(text: string): Promise<void> {
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, lines.join('\n'));
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
       await pasteboard.getSystemPasteboard().setData(data);
       this.getUIContext().getPromptAction().showToast({ message: '已复制诊断信息' });
     } catch {
@@ -277,9 +336,9 @@ struct Index {
     throw new Error('未找到唯一可自动匹配的 PX4 飞控。请检查 USB 数据线，或在连接设置中指定端口。');
   }
 
-  private async openPort(port: PortOption): Promise<HarmonyTransport> {
+  private async openPort(port: PortOption, nativeUsb: boolean = false): Promise<HarmonyTransport> {
     if (port.usbDevice) {
-      return UsbCdc.connect(port.usbDevice);
+      return nativeUsb ? NativeUsbCdc.connect(port.usbDevice) : UsbCdc.connect(port.usbDevice);
     }
     if (port.systemPort) {
       return SystemSerial.connect(port.systemPort);
@@ -296,11 +355,11 @@ struct Index {
     await session?.close();
   }
 
-  private async connectPort(port: PortOption): Promise<HarmonyTransport> {
-    const session = await this.openPort(port);
+  private async connectPort(port: PortOption, nativeUsb: boolean = false): Promise<HarmonyTransport> {
+    const session = await this.openPort(port, nativeUsb);
     if (this.disposed) {
       await session.close();
-      throw new Error('烧录窗口已关闭。');
+      throw new Error('应用窗口已关闭。');
     }
     this.session = session;
     return session;
@@ -484,11 +543,11 @@ struct Index {
     }
   }
 
-  private async selectLogPort(): Promise<PortOption> {
+  private async selectMavlinkPort(): Promise<PortOption> {
     await this.scanPorts();
     const port = this.pickPort(this.manualPortKey);
     if (port.usbDevice && isUsbBootloader(port.usbDevice)) {
-      throw new Error('飞控当前处于引导程序。请先重启进入 PX4 运行态，再操作日志。');
+      throw new Error('飞控当前处于引导程序。请先重启进入 PX4 运行态。');
     }
     this.log(`Port：${port.label}`);
     return port;
@@ -522,7 +581,7 @@ struct Index {
     this.selectedLogPaths = [];
     this.logCancellation = { cancelled: false };
     try {
-      const port = await this.selectLogPort();
+      const port = await this.selectMavlinkPort();
       const client = await this.connectLogClient(port);
       this.setStatus('正在读取 SD 卡日志目录…');
       this.px4Logs = await client.listLogFiles();
@@ -563,7 +622,7 @@ struct Index {
       this.logTitle = '日志清空';
       this.logListPort = undefined;
       this.logCancellation = { cancelled: false };
-      const port = await this.selectLogPort();
+      const port = await this.selectMavlinkPort();
       if (port.key !== listedPort.key) {
         throw new Error('当前飞控与列表来源不同，请刷新日志列表后再清空。');
       }
@@ -713,7 +772,7 @@ struct Index {
       }
       this.downloadingLog = true;
       this.log(`Batch：${files.length} 个日志`);
-      const port = await this.selectLogPort();
+      const port = await this.selectMavlinkPort();
       const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
       const batchStarted = Date.now();
       let completedBytes = 0;
@@ -790,6 +849,247 @@ struct Index {
     const automatic: SelectOption = { value: '自动匹配飞控' };
     const choices = this.ports.map((port): SelectOption => ({ value: port.label }));
     return [automatic].concat(choices);
+  }
+
+  private updateParameterRows(): void {
+    const query = this.parameterQuery.trim().toUpperCase();
+    const rows = this.parameters.filter(parameter => {
+      const info = this.parameterMetadata.get(parameter.name);
+      if (query) {
+        return parameter.name.toUpperCase().includes(query) ||
+          (info?.shortDescription.toUpperCase().includes(query) ?? false) ||
+          (info?.longDescription.toUpperCase().includes(query) ?? false);
+      }
+      return !this.parameterGroupChoice || this.parameterGroupChoice === parameterGroup(info);
+    });
+    this.parameterRows.replace(rows);
+    this.visibleParameterCount = rows.length;
+  }
+
+  private chooseParameterGroup(group: string): void {
+    this.parameterGroupChoice = group;
+    this.parameterQuery = '';
+    this.updateParameterRows();
+  }
+
+  private parameterGroupOptions(): SelectOption[] {
+    const all: SelectOption = { value: '全部分组' };
+    return [all].concat(this.parameterGroups.map((group): SelectOption => ({ value: group })));
+  }
+
+  private async loadParameterMetadata(client: MavlinkParameterClient): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    const report = (message: string): void => {
+      this.parameterMetadataReport = this.parameterMetadataReport ?
+        `${this.parameterMetadataReport}\n${message}` : message;
+    };
+    this.setStatus('正在读取飞控参数说明…');
+    try {
+      const data = await client.readMetadata((bytes: Uint8Array) => this.decodeMetadata(bytes), report);
+      report('正在解析板载参数说明。');
+      this.useParameterMetadata(this.decodeMetadata(data), '飞控固件');
+      report(`板载说明已加载 · 匹配 ${this.parameterMetadataCount}/${this.parameterCount} 项参数。`);
+      return;
+    } catch (error) {
+      report(`板载说明读取失败 · ${this.errorDetail(error as Error)}`);
+    }
+    if (this.disposed) {
+      return;
+    }
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const data = await context.resourceManager.getRawFileContent('px4-parameters.json');
+      this.useParameterMetadata(this.decodeMetadata(data), 'PX4 官方参考库');
+      report(`官方参考库已加载 · 匹配 ${this.parameterMetadataCount}/${this.parameterCount} 项参数。`);
+    } catch (error) {
+      report(`官方参考库读取失败 · ${this.errorDetail(error as Error)}`);
+    }
+  }
+
+  private decodeMetadata(data: Uint8Array): string {
+    return data[0] === 0xfd && data[1] === 0x37 ? nativeUsb.decodeMetadataXz(data) :
+      util.TextDecoder.create('utf-8').decodeToString(data);
+  }
+
+  private useParameterMetadata(json: string, source: string): void {
+    const metadata = parseParameterMetadata(json);
+    const count = this.parameters.filter(item => metadata.has(item.name)).length;
+    if (count === 0) {
+      throw new Error('说明文件中没有匹配的参数。');
+    }
+    this.parameterMetadata = metadata;
+    this.parameterMetadataCount = count;
+    this.parameterMetadataSource = source;
+  }
+
+  private async openParameterEditor(parameter: Px4Parameter): Promise<void> {
+    if (this.busy || this.selectedParameter) {
+      return;
+    }
+    this.selectedParameterInfo = this.parameterMetadata.get(parameter.name);
+    this.parameterInput = formatParameterValue(parameter.value, parameter.type);
+    this.parameterEditError = '';
+    this.selectedParameter = parameter;
+    try {
+      this.parameterDialogId = await this.getUIContext().getPromptAction().openCustomDialog({
+        builder: () => { this.parameterEditor(); },
+        alignment: DialogAlignment.Center,
+        width: Math.min(440, Math.max(280, this.parameterPageWidth - 28)),
+        backgroundColor: SURFACE,
+        backgroundBlurStyle: BlurStyle.NONE,
+        cornerRadius: 16,
+        autoCancel: true,
+        onWillDismiss: (action: DismissDialogAction) => {
+          if (!this.busy) {
+            action.dismiss();
+          }
+        },
+        onDidDisappear: () => {
+          this.parameterDialogId = undefined;
+          this.selectedParameter = undefined;
+        },
+      });
+    } catch (error) {
+      this.selectedParameter = undefined;
+      this.setFailure(error as Error);
+    }
+  }
+
+  private closeParameterEditor(): void {
+    if (this.parameterDialogId !== undefined) {
+      this.getUIContext().getPromptAction().closeCustomDialog(this.parameterDialogId);
+    }
+  }
+
+  private async parameterClient(port: PortOption): Promise<MavlinkParameterClient> {
+    this.setStatus('正在等待 PX4 MAVLink 心跳…');
+    const session = await this.connectPort(port, true);
+    return new MavlinkParameterClient(session, port.usbDevice ? 16 * 1024 : 1024, () => {
+      if (this.disposed) {
+        throw new Error('应用窗口已关闭。');
+      }
+    });
+  }
+
+  private async refreshParameters(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.progress = 0;
+    this.logTitle = '参数';
+    this.logText = '';
+    this.selectedParameter = undefined;
+    this.selectedParameterInfo = undefined;
+    this.parameterPortKey = '';
+    this.parameterDeviceLabel = '';
+    this.parameters = [];
+    this.parameterMetadata.clear();
+    this.parameterMetadataCount = 0;
+    this.parameterMetadataSource = '';
+    this.parameterMetadataReport = '';
+    this.showParameterMetadataReport = false;
+    this.parameterGroups = [];
+    this.parameterCount = 0;
+    this.updateParameterRows();
+    try {
+      const port = await this.selectMavlinkPort();
+      const client = await this.parameterClient(port);
+      const systemId = await client.connect();
+      this.setStatus('正在请求 PX4 参数列表…');
+      let lastUpdate = 0;
+      this.parameters = await client.list((received: number, total: number) => {
+        const now = Date.now();
+        if (now - lastUpdate >= 150) {
+          lastUpdate = now;
+          this.progress = Math.min(99, Math.floor(100 * received / total));
+          this.setStatus(`正在读取参数 · ${received} / ${total} 项`);
+        }
+      });
+      this.parameterSystemId = systemId;
+      this.parameterPortKey = port.key;
+      this.parameterDeviceLabel = port.label;
+      this.parameterCount = this.parameters.length;
+      await this.loadParameterMetadata(client);
+      this.parameterGroups = Array.from(new Set(this.parameters.map(item =>
+        parameterGroup(this.parameterMetadata.get(item.name))))).sort();
+      if (!this.parameterGroups.includes(this.parameterGroupChoice)) {
+        this.parameterGroupChoice = '';
+      }
+      this.updateParameterRows();
+      this.progress = 100;
+      this.setStatus(`已读取 ${this.parameterCount} 项 PX4 参数 · ${this.parameterMetadataCount > 0 ?
+        `${this.parameterMetadataSource}说明覆盖 ${this.parameterMetadataCount} 项` : '没有可用的参数说明'}`);
+    } catch (error) {
+      this.setFailure(new Error(`读取参数失败。\n${this.errorDetail(error as Error)}`));
+    } finally {
+      await this.closeSession();
+      this.busy = false;
+    }
+  }
+
+  private async writeParameter(): Promise<void> {
+    const parameter = this.selectedParameter;
+    if (this.busy || !parameter || !this.parameterPortKey) {
+      return;
+    }
+    let confirmed = false;
+    this.parameterEditError = '';
+    this.busy = true;
+    try {
+      const requested = parseParameterInput(this.parameterInput, parameter.type);
+      if (requested === parameter.value) {
+        this.parameterEditError = '参数值未变化。';
+        return;
+      }
+      const oldValue = formatParameterValue(parameter.value, parameter.type);
+      const newValue = formatParameterValue(requested, parameter.type);
+      const result = await this.getUIContext().getPromptAction().showDialog({
+        title: '确认写入参数',
+        message: `${this.parameterDeviceLabel}\n${parameter.name}\n${oldValue} → ${newValue}`,
+        buttons: [
+          { text: '取消', color: MUTED },
+          { text: '写入', color: ACCENT },
+        ],
+      });
+      if (result.index !== 1 || this.disposed) {
+        return;
+      }
+      confirmed = true;
+      this.progress = 0;
+      this.logTitle = '参数';
+      this.logText = '';
+      const port = await this.selectMavlinkPort();
+      if (port.key !== this.parameterPortKey) {
+        throw new Error('当前连接和参数列表的来源不同。');
+      }
+      const client = await this.parameterClient(port);
+      if (await client.connect() !== this.parameterSystemId) {
+        throw new Error('飞控系统 ID 已变化。');
+      }
+      this.setStatus(`正在核对并写入 ${parameter.name}…`);
+      const saved = await client.write(parameter, requested);
+      this.parameters = this.parameters.map(item => item.name === saved.name ? saved : item);
+      this.updateParameterRows();
+      this.selectedParameter = saved;
+      this.parameterInput = formatParameterValue(saved.value, saved.type);
+      this.progress = 100;
+      this.setStatus(`${saved.name} 已写入并回读确认 · ${this.parameterInput}`);
+    } catch (error) {
+      if (confirmed) {
+        this.parameterPortKey = '';
+      }
+      const detail = this.errorDetail(error as Error);
+      this.parameterEditError = confirmed ? `${detail}\n请重新读取参数，确认飞控上的当前值。` : detail;
+      this.setFailure(new Error(this.parameterEditError));
+      return;
+    } finally {
+      await this.closeSession();
+      this.busy = false;
+    }
+    this.closeParameterEditor();
   }
 
   @Builder
@@ -1010,6 +1310,193 @@ struct Index {
   }
 
   @Builder
+  parameterGroupsList() {
+    List() {
+      ListItem() {
+        this.parameterGroupButton('', '全部分组')
+      }
+      ForEach(this.parameterGroups, (group: string) => {
+        ListItem() {
+          this.parameterGroupButton(group, group)
+        }
+      }, (group: string) => group)
+    }.width(194).height('100%').padding(6).backgroundColor(SURFACE)
+      .border({ width: 1, color: LINE }).borderRadius(12)
+  }
+
+  @Builder
+  parameterGroupButton(group: string, label: string) {
+    Button(label).type(ButtonType.Normal).width('100%').constraintSize({ minHeight: 36 })
+      .fontSize(13).fontColor(this.parameterGroupChoice === group && !this.parameterQuery.trim() ? ACCENT : INK)
+      .backgroundColor(this.parameterGroupChoice === group && !this.parameterQuery.trim() ? SELECTED : SURFACE)
+      .borderRadius(7).onClick(() => { this.chooseParameterGroup(group); })
+  }
+
+  @Builder
+  parameterTable() {
+    Column() {
+      Row({ space: 12 }) {
+        Text('参数').layoutWeight(1).fontSize(12).fontColor(MUTED)
+        Text('当前值').fontSize(12).fontColor(MUTED)
+        Blank().width(12)
+      }.width('100%').padding(12).backgroundColor(CANVAS)
+      Divider().color(LINE)
+      if (this.visibleParameterCount > 0) {
+        List() {
+          LazyForEach(this.parameterRows, (parameter: Px4Parameter) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text(parameter.name).fontSize(14).fontFamily('monospace').fontColor(INK)
+                  if (this.parameterMetadata.get(parameter.name)?.shortDescription) {
+                    Text(this.parameterMetadata.get(parameter.name)?.shortDescription)
+                      .fontSize(12).fontColor(MUTED).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                Text(formatParameterValue(parameter.value, parameter.type))
+                  .textAlign(TextAlign.End).fontSize(14).fontColor(INK).maxLines(1)
+                Text('›').width(12).fontSize(20).fontColor(MUTED)
+              }.width('100%').constraintSize({ minHeight: 49 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .backgroundColor(SURFACE).focusable(true)
+                .onClick(() => { void this.openParameterEditor(parameter); })
+            }
+          }, (parameter: Px4Parameter) => `${parameter.name}:${parameter.value}`)
+        }.width('100%').layoutWeight(1).divider({ strokeWidth: 1, color: LINE, startMargin: 12, endMargin: 12 })
+      } else {
+        Column() {
+          Text(this.parameterCount > 0 ? '没有匹配的参数' : '连接飞控后点击「读取参数」')
+            .fontSize(14).fontColor(MUTED)
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(14)
+      }
+    }.layoutWeight(1).height('100%').border({ width: 1, color: LINE })
+      .borderRadius(12).backgroundColor(SURFACE).clip(true)
+  }
+
+  @Builder
+  parameterList() {
+    Column({ space: 12 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Column({ space: 4 }) {
+          Text('飞控参数').fontSize(22).fontWeight(FontWeight.Bold).fontColor(INK)
+          if (this.parameterDeviceLabel) {
+            Text(this.parameterDeviceLabel).fontSize(12).fontColor(MUTED)
+          }
+        }.alignItems(HorizontalAlign.Start).margin({ right: 12, bottom: 4 })
+        Row({ space: 8 }) {
+          if (this.parameterMetadataReport) {
+            Button(this.showParameterMetadataReport ? '隐藏说明诊断' : '说明诊断').type(ButtonType.Normal)
+              .onClick(() => { this.showParameterMetadataReport = !this.showParameterMetadataReport; })
+          }
+          Button(this.parameterCount > 0 ? '刷新参数' : '读取参数').type(ButtonType.Normal)
+            .backgroundColor(this.busy ? LINE : ACCENT).fontColor(this.busy ? MUTED : SURFACE)
+            .enabled(!this.busy).onClick(() => { void this.refreshParameters(); })
+        }.margin({ bottom: 4 })
+      }.width('100%')
+      if (this.showParameterMetadataReport && this.parameterMetadataReport) {
+        Column({ space: 4 }) {
+          Button('复制说明诊断').type(ButtonType.Normal)
+            .onClick(() => { void this.copyDiagnosticText(this.parameterMetadataReport); })
+          Scroll() {
+            Text(this.parameterMetadataReport).fontSize(12).fontColor(MUTED)
+              .copyOption(CopyOptions.LocalDevice).width('100%')
+          }.width('100%').constraintSize({ maxHeight: 96 }).align(Alignment.TopStart)
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(8).backgroundColor(SURFACE).borderRadius(8)
+      }
+      Row({ space: 12 }) {
+        TextInput({ placeholder: '搜索全部参数的名称或说明', text: this.parameterQuery }).layoutWeight(1)
+          .backgroundColor(SURFACE).fontColor(INK)
+          .onChange((value: string) => {
+            this.parameterQuery = value;
+            this.updateParameterRows();
+          })
+        Text(`${this.visibleParameterCount} / ${this.parameterCount} 项`).fontSize(13).fontColor(MUTED)
+      }.width('100%')
+      if (this.parameterPageWidth < 680 && this.parameterGroups.length > 0 && !this.parameterQuery.trim()) {
+        Select(this.parameterGroupOptions())
+          .selected(this.parameterGroups.indexOf(this.parameterGroupChoice) + 1)
+          .value(this.parameterGroupChoice || '全部分组')
+          .onSelect((index: number) => { this.chooseParameterGroup(this.parameterGroups[index - 1] ?? ''); })
+          .width('100%')
+      }
+      Row({ space: 12 }) {
+        if (this.parameterPageWidth >= 680 && this.parameterGroups.length > 0) {
+          this.parameterGroupsList()
+        }
+        this.parameterTable()
+      }.layoutWeight(1).width('100%')
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  parameterEditor() {
+    if (this.selectedParameter) {
+      Column({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text(this.selectedParameter.name).fontSize(20).fontWeight(FontWeight.Bold).fontFamily('monospace')
+            .fontColor(INK)
+          Text(parameterGroup(this.selectedParameterInfo)).fontSize(12).fontColor(MUTED)
+        }.alignItems(HorizontalAlign.Start)
+        Scroll() {
+          Column({ space: 6 }) {
+            if (this.selectedParameterInfo?.shortDescription) {
+              Text(this.selectedParameterInfo.shortDescription).fontSize(14).fontWeight(FontWeight.Medium)
+                .fontColor(INK).copyOption(CopyOptions.LocalDevice)
+            }
+            if (this.selectedParameterInfo?.longDescription &&
+              this.selectedParameterInfo.longDescription !== this.selectedParameterInfo.shortDescription) {
+              Text(this.selectedParameterInfo.longDescription).fontSize(13).fontColor(INK)
+                .lineHeight(20).copyOption(CopyOptions.LocalDevice)
+            }
+            if (!this.selectedParameterInfo?.shortDescription && !this.selectedParameterInfo?.longDescription) {
+              Text('暂无此参数的说明。').fontSize(13).fontColor(MUTED)
+            }
+            if (this.selectedParameterInfo?.rebootRequired) {
+              Text('此参数修改后需要重启飞控。').fontSize(12).fontColor(MUTED)
+            }
+            if (this.selectedParameterInfo && this.parameterMetadataSource === 'PX4 官方参考库') {
+              Text('说明来自 PX4 官方参考库').fontSize(12).fontColor(MUTED)
+            }
+          }.width('100%').alignItems(HorizontalAlign.Start)
+        }.width('100%').constraintSize({ maxHeight: 132 }).align(Alignment.TopStart).scrollBar(BarState.Auto)
+        Divider().color(LINE)
+        Row({ space: 8 }) {
+          Text('当前值').fontSize(13).fontColor(MUTED)
+          Text(formatParameterValue(this.selectedParameter.value, this.selectedParameter.type))
+            .fontSize(15).fontColor(INK)
+          Text(this.selectedParameterInfo?.units ?? '').fontSize(13).fontColor(MUTED)
+          Blank()
+          Text(this.selectedParameter.type === Px4ParameterType.Int32 ? 'INT32' : 'FLOAT32')
+            .fontSize(12).fontColor(MUTED)
+        }.width('100%')
+        Text('新值').fontSize(13).fontColor(MUTED)
+        TextInput({ text: this.parameterInput, placeholder: '输入新值' }).width('100%')
+          .backgroundColor(CANVAS).fontColor(INK)
+          .enabled(!this.busy && this.parameterPortKey.length > 0)
+          .onChange((value: string) => { this.parameterInput = value; this.parameterEditError = ''; })
+        if (this.parameterEditError) {
+          Text(this.parameterEditError).fontSize(13).fontColor(DANGER)
+        }
+        Row({ space: 8 }) {
+          Button('取消').type(ButtonType.Normal).backgroundColor(CANVAS).fontColor(INK)
+            .enabled(!this.busy).onClick(() => { this.closeParameterEditor(); })
+          Button(this.busy ? '处理中…' : '写入参数').type(ButtonType.Normal)
+            .backgroundColor(ACCENT).fontColor(SURFACE)
+            .enabled(!this.busy && this.parameterPortKey.length > 0 && this.parameterInput.trim().length > 0)
+            .onClick(() => { void this.writeParameter(); })
+        }.width('100%').justifyContent(FlexAlign.End)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+    }
+  }
+
+  @Builder
+  parametersPage() {
+    Column() {
+      this.parameterList()
+    }.width('100%').height('100%').padding({ top: 14, bottom: 10 })
+      .onAreaChange((_previous: Area, current: Area) => { this.parameterPageWidth = Number(current.width); })
+  }
+
+  @Builder
   operationStatus() {
     Column({ space: 8 }) {
       Row({ space: 10 }) {
@@ -1031,23 +1518,23 @@ struct Index {
 
   build() {
     Column() {
-      Row({ space: 12 }) {
-        Image($r('app.media.app_icon')).width(34).height(34).borderRadius(8)
-        Text('PX4 烧录与日志').fontSize(23).fontWeight(FontWeight.Bold).fontColor(SURFACE)
-      }.width('100%').padding({ left: 20, right: 20, top: 14, bottom: 14 }).backgroundColor(FRAME)
-
       Column() {
+        Row({ space: 9 }) {
+          Image($r('app.media.app_icon')).width(28).height(28).borderRadius(7)
+          Text('PX4 烧录与日志').fontSize(20).fontWeight(FontWeight.Bold).fontColor(INK)
+        }.width('100%').padding({ left: 4, top: 12, bottom: 10 })
         Tabs({ barPosition: BarPosition.Start }) {
           TabContent() {
             this.flashPage()
-          }.tabBar(SubTabBarStyle.of('固件烧录').indicator({ color: ACCENT, height: 3, borderRadius: 2 })
-            .labelStyle({ selectedColor: ACCENT, unselectedColor: MUTED }))
+          }.tabBar('固件烧录')
           TabContent() {
             this.logsPage()
-          }.tabBar(SubTabBarStyle.of('飞行日志').indicator({ color: ACCENT, height: 3, borderRadius: 2 })
-            .labelStyle({ selectedColor: ACCENT, unselectedColor: MUTED }))
+          }.tabBar('飞行日志')
+          TabContent() {
+            this.parametersPage()
+          }.tabBar('参数')
         }
-        .width('100%').layoutWeight(1).barMode(BarMode.Fixed).barHeight(46).barBackgroundColor(SURFACE)
+        .width('100%').layoutWeight(1).barMode(BarMode.Fixed).barBackgroundColor(SURFACE)
         .onChange((index: number) => {
           if (index === 1 && this.px4Logs.length === 0 && !this.busy) {
             void this.refreshLogs();

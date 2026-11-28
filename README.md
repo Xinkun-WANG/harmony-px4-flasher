@@ -42,6 +42,14 @@ USB 直连下载默认使用 **原生批量**。接收线程在内核中排队 1
 
 请求 `LOG_ENTRY` 时，PX4 会刷新自己的日志索引。正在写入的日志应等其正常关闭后再下载。取消或失败时，已完成的文件保留，当前文件可能不完整。PX4 FTP 通常只有一个会话，避免其他地面站同时执行文件传输。下载后的 `.ulg` 可用于 PX4 Flight Review 或 `pyulog` 分析。
 
+## 飞控参数
+
+飞控处于 PX4 运行态时，打开 **参数** 页并点击 **读取参数**。应用通过 MAVLink 组件元数据协议查找固件的参数说明文件，再通过 MAVLink FTP 读取。列表使用 PX4 定义的分组，可搜索参数名或说明。飞控说明文件不可用时，应用使用随包分发的 PX4 官方参考库，并标明来源。缺少分组的参数显示在「未分类」。
+
+点击参数行打开编辑弹窗，可以查看当前值、类型、说明、单位及重启要求。输入新值后点击 **写入参数**，核对飞控、参数名和新旧值。应用在飞控未解锁时核对旧值，写入后再请求一次当前值确认结果。
+
+内置参考库是 [PX4 参数元数据官方构建产物](https://artifacts.px4.io/Firmware/_general/parameters.json.xz)的 2026-03-11 快照。JSON 原样解压，授权随包分发。
+
 ## 离线检查
 
 离线测试使用模拟串口、模拟 MAVLink FTP 服务和虚拟时钟，覆盖烧录协议、多板卡目标与 USB 匹配、5 秒连接重试、FTP 目录枚举、突发分块丢包与乱序补读、顺序读回退、命令重传及取消。传入本机固件路径时，也会校验这份固件的解压长度和 CRC；文件不存在时该可选测试会跳过。需要 Node.js 22 或以上，以及 TypeScript 5.9。
@@ -50,11 +58,12 @@ USB 直连下载默认使用 **原生批量**。接收线程在内核中排队 1
 px4_test_build="$(mktemp -d)"
 npx --yes --package typescript@5.9.3 tsc --strict --target ES2022 --module commonjs \
   --outDir "$px4_test_build" entry/src/main/ets/px4/Protocol.ts entry/src/main/ets/px4/Mavlink.ts \
-  entry/src/main/ets/px4/Workflow.ts entry/src/main/ets/px4/MavlinkFtp.ts
+  entry/src/main/ets/px4/Workflow.ts entry/src/main/ets/px4/MavlinkFtp.ts \
+  entry/src/main/ets/px4/MavlinkParameters.ts entry/src/main/ets/px4/ParameterMetadata.ts
 
 PX4_TEST_BUILD="$px4_test_build" \
   PX4_FIRMWARE=/storage/Users/currentUser/IDEProjects/px4_fmu-v6x_default.px4 \
-  node --test tests/protocol.test.cjs tests/ftp.test.cjs
+  node --test tests/protocol.test.cjs tests/ftp.test.cjs tests/parameters.test.cjs
 ```
 
 [鸿蒙串口 API](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-references/js-apis-serialmanager/) · [PX4 官方烧录协议实现](https://github.com/PX4/PX4-Autopilot/blob/main/Tools/px4_uploader.py) · [PX4 官方板号表](https://github.com/PX4/PX4-Bootloader/blob/main/board_types.txt) · [MAVLink FTP 协议](https://mavlink.io/en/services/ftp.html)
