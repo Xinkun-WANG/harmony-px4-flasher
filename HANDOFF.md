@@ -24,13 +24,14 @@
 
 ## 构建和排查
 
-本机使用 HarmonyOS SDK 26.0.0 和 Hvigor 7.26.11。工程已有 DevEco 调试签名，改动源码后沿用本机配置即可。签名材料由本机 DevEco 管理，交接文件只需包含源码和说明。命令行构建如下。
+本机使用 HarmonyOS SDK 26.0.0 和 Hvigor 7.26.11。初次检出工程时，将 `build-profile.example.json5` 复制为 `build-profile.json5`，再用 DevEco 配置本机的调试签名。Git 提交无签名模板，DevEco 配置和签名材料保存在本机。命令行构建如下。
 
 ```sh
 cd /storage/Users/currentUser/Documents/harmony-px4-flasher
 px4_clt=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0
 export PATH="$px4_clt/node/bin:$px4_clt/ohpm/bin:$px4_clt/hvigor/bin:$PATH"
 export DEVECO_SDK_HOME="$px4_clt/sdk"
+test -e build-profile.json5 || cp build-profile.example.json5 build-profile.json5
 hvigorw assembleHap --mode module -p module=entry@default -p product=default -p buildMode=debug --no-daemon
 ```
 

@@ -5,10 +5,11 @@
 ## 构建和安装到本机
 
 1. 在鸿蒙电脑的 **应用市场 → 我的 → 应用尝鲜** 安装 [鸿蒙电脑版 DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio)。工程使用 HarmonyOS SDK 26.0.0。 [DevEco 版本信息](https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/deveco-studio-hmos-new-features-2600/)
-2. 在 DevEco Studio 打开 `harmony-px4-flasher` 目录，在 **File → Project Structure → Signing Configs** 配置调试签名。选择本机鸿蒙电脑作为调试设备并运行 `entry`。若设备列表未出现本机，检查 **设置 → 系统 → 开发者选项** 中的无线调试，再按 IDE 的连接提示操作。工程使用包名 `com.thrustalloc.px4flasher`。如果签名注册要求自己的包名，先修改 `AppScope/app.json5`。 [华为真机调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/app-debugging-faq-0005/)
+2. 首次打开工程前，将 `build-profile.example.json5` 复制为 `build-profile.json5`。已有本机配置时继续使用。在 DevEco Studio 的 **File → Project Structure → Signing Configs** 配置调试签名，签名设置保存在本机的 `build-profile.json5`。选择本机鸿蒙电脑作为调试设备并运行 `entry`。若设备列表未出现本机，检查 **设置 → 系统 → 开发者选项** 中的无线调试，再按 IDE 的连接提示操作。工程使用包名 `com.thrustalloc.px4flasher`。如果签名注册要求自己的包名，先修改 `AppScope/app.json5`。 [华为真机调试说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/app-debugging-faq-0005/)
 3. 已配置华为 [鸿蒙电脑命令行工具](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-hmos-command-line-building-app/) 时，也可从工程目录构建。可安装的 HAP 需要使用有效的调试签名。
 
    ```sh
+   test -e build-profile.json5 || cp build-profile.example.json5 build-profile.json5
    ohpm install --all
    hvigorw --mode module -p module=entry@default -p product=default -p buildMode=debug assembleHap --no-daemon
    ```
