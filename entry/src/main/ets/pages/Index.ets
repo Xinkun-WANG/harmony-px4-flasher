@@ -16,6 +16,16 @@ import type { LogDownloadEvent } from '../px4/LogDownload';
 import { UsbLogDownloadWorker } from '../px4/UsbLogDownloadWorker';
 import { FLASH_CONNECT_RETRY_MS, FIRMWARE_TARGETS, isSupportedPx4UsbId, isUsbBootloader, isUsbFirmware, reconnectedUsb, retryFor } from '../px4/Workflow';
 
+const FRAME = '#10283A';
+const CANVAS = '#EDF3F6';
+const SURFACE = '#FFFFFF';
+const INK = '#163247';
+const MUTED = '#526675';
+const LINE = '#DCE6EB';
+const ACCENT = '#086C60';
+const SELECTED = '#E6F4EF';
+const DANGER = '#A83131';
+
 interface PortOption {
   key: string;
   label: string;
@@ -378,7 +388,7 @@ struct Index {
         message: `将擦除匹配飞控的应用固件区，并写入 ${selected.filename}。请断开飞行电池，只用 USB 供电。`,
         buttons: [
           { text: '取消', color: '#475569' },
-          { text: '开始烧录', color: '#1D4ED8' },
+          { text: '开始烧录', color: ACCENT },
         ],
       });
       if (result.index !== 1) {
@@ -786,116 +796,117 @@ struct Index {
   flashPage() {
     Scroll() {
       Column({ space: 16 }) {
-        Column({ space: 12 }) {
-          Row({ space: 12 }) {
-            Text('目标板卡').fontColor('#0F172A')
-            Select(FIRMWARE_TARGETS.map((target): SelectOption => ({ value: target.label })))
-              .selected(this.targetIndex)
-              .value(FIRMWARE_TARGETS[this.targetIndex].label)
-              .enabled(!this.busy)
-              .onSelect((index: number) => { void this.changeTarget(index); })
-          }
-          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-            Button('选择项目目录').enabled(!this.busy)
-              .onClick(() => { void this.pickSource(true); }).margin({ right: 10, bottom: 4 })
-            Button('选择 .px4 文件').enabled(!this.busy)
-              .onClick(() => { void this.pickSource(false); }).margin({ bottom: 4 })
-          }.width('100%')
-          if (this.sourceName) {
-            Text(this.projectSource ? `项目目录 · ${this.sourceName}` : `固件文件 · ${this.sourceName}`)
-              .fontColor('#0F172A').copyOption(CopyOptions.LocalDevice)
-          }
-          if (this.firmwarePath) {
-            if (this.projectSource) {
-              Text(this.firmwarePath).fontSize(14).fontColor('#334155').copyOption(CopyOptions.LocalDevice)
-            }
-            Text(this.firmwareDetail).fontSize(14).fontColor('#475569')
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor('#FFFFFF')
-
-        Column({ space: 10 }) {
-          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-            Button('开始烧录').enabled(!this.busy && this.sourceUri.length > 0)
-              .onClick(() => { void this.flash(); }).margin({ right: 10, bottom: 4 })
-            Button('连接设置').type(ButtonType.Normal).enabled(!this.busy)
-              .onClick(() => {
-                this.showPorts = !this.showPorts;
-                if (this.showPorts) {
-                  void this.refreshPorts();
+        GridRow({ columns: 12, gutter: { x: 16, y: 14 }, breakpoints: { value: ['760vp'] } }) {
+          GridCol({ span: { xs: 12, sm: 7 } }) {
+            Column({ space: 15 }) {
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+                Text('固件').fontSize(21).fontWeight(FontWeight.Bold).fontColor(INK).margin({ right: 12 })
+                Row({ space: 8 }) {
+                  Text('目标板卡').fontSize(13).fontColor(MUTED)
+                  Select(FIRMWARE_TARGETS.map((target): SelectOption => ({ value: target.label })))
+                    .selected(this.targetIndex)
+                    .value(FIRMWARE_TARGETS[this.targetIndex].label)
+                    .enabled(!this.busy)
+                    .onSelect((index: number) => { void this.changeTarget(index); })
                 }
-              }).margin({ bottom: 4 })
-          }.width('100%')
-          if (this.showPorts) {
-            Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-              Select(this.portOptions())
-                .selected(this.ports.findIndex(port => port.key === this.manualPortKey) + 1)
-                .value(this.manualPortKey ? (this.manualPort()?.label ?? '手动端口已断开') : '自动匹配飞控')
-                .enabled(!this.busy)
-                .onSelect((index: number) => { this.manualPortKey = this.ports[index - 1]?.key ?? ''; })
-                .margin({ right: 10, bottom: 4 })
-              Button('刷新端口').type(ButtonType.Normal).enabled(!this.busy)
-                .onClick(() => { void this.refreshPorts(); }).margin({ right: 10, bottom: 4 })
-              if (this.manualPort() && !this.manualPort()?.usbDevice) {
-                Button('请求进入引导程序').type(ButtonType.Normal).enabled(!this.busy)
-                  .onClick(() => { void this.requestManualBootloader(); }).margin({ bottom: 4 })
-              }
-            }.width('100%')
+              }.width('100%')
+              Column({ space: 6 }) {
+                Text(this.sourceName ? (this.projectSource ? `项目目录 · ${this.sourceName}` : `固件文件 · ${this.sourceName}`) : '尚未选择固件')
+                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.sourceName ? INK : MUTED)
+                  .copyOption(CopyOptions.LocalDevice)
+                if (this.firmwarePath) {
+                  if (this.projectSource) {
+                    Text(this.firmwarePath).fontSize(13).fontColor(MUTED).copyOption(CopyOptions.LocalDevice)
+                  }
+                  Text(this.firmwareDetail).fontSize(13).fontColor(MUTED)
+                }
+              }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
+                .backgroundColor(CANVAS).borderRadius(9)
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Button('选择项目目录').type(ButtonType.Normal).enabled(!this.busy)
+                  .onClick(() => { void this.pickSource(true); }).margin({ right: 8, bottom: 4 })
+                Button('选择 .px4 文件').type(ButtonType.Normal).enabled(!this.busy)
+                  .onClick(() => { void this.pickSource(false); }).margin({ bottom: 4 })
+              }.width('100%')
+              Divider().color(LINE)
+              Button('开始烧录').type(ButtonType.Normal)
+                .backgroundColor(this.sourceUri && !this.busy ? ACCENT : LINE)
+                .fontColor(this.sourceUri && !this.busy ? SURFACE : MUTED).borderRadius(8)
+                .enabled(!this.busy && this.sourceUri.length > 0)
+                .onClick(() => { void this.flash(); })
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+              .border({ width: 1, color: LINE }).borderRadius(14).backgroundColor(SURFACE)
           }
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor('#FFFFFF')
+          GridCol({ span: { xs: 12, sm: 5 } }) {
+            Column({ space: 14 }) {
+              Text('飞控连接').fontSize(21).fontWeight(FontWeight.Bold).fontColor(INK)
+              if (this.showPorts) {
+                Select(this.portOptions())
+                  .selected(this.ports.findIndex(port => port.key === this.manualPortKey) + 1)
+                  .value(this.manualPortKey ? (this.manualPort()?.label ?? '手动端口已断开') : '自动匹配飞控')
+                  .enabled(!this.busy)
+                  .onSelect((index: number) => { this.manualPortKey = this.ports[index - 1]?.key ?? ''; })
+                  .width('100%')
+              } else {
+                Text(this.manualPortKey ? (this.manualPort()?.label ?? '手动端口已断开') : '自动匹配飞控')
+                  .fontSize(14).fontColor(INK).width('100%').padding(12)
+                  .backgroundColor(CANVAS).borderRadius(9)
+              }
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Button(this.showPorts ? '收起连接设置' : '连接设置').type(ButtonType.Normal).enabled(!this.busy)
+                  .onClick(() => {
+                    this.showPorts = !this.showPorts;
+                    if (this.showPorts) {
+                      void this.refreshPorts();
+                    }
+                  }).margin({ right: 8, bottom: 4 })
+                if (this.showPorts) {
+                  Button('刷新端口').type(ButtonType.Normal).enabled(!this.busy)
+                    .onClick(() => { void this.refreshPorts(); }).margin({ right: 8, bottom: 4 })
+                  if (this.manualPort() && !this.manualPort()?.usbDevice) {
+                    Button('请求进入引导程序').type(ButtonType.Normal).enabled(!this.busy)
+                      .onClick(() => { void this.requestManualBootloader(); }).margin({ bottom: 4 })
+                  }
+                }
+              }.width('100%')
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(18)
+              .border({ width: 1, color: LINE }).borderRadius(14).backgroundColor(SURFACE)
+          }
+        }.width('100%')
 
         if (this.logText && this.logTitle === '烧录日志') {
-          Column({ space: 10 }) {
-            Row() {
-              Text(this.logTitle).fontSize(17).fontWeight(FontWeight.Medium).fontColor('#0F172A').layoutWeight(1)
-              Button('复制日志').type(ButtonType.Normal).onClick(() => { void this.copyDiagnostics(); })
-            }.width('100%')
-            Scroll(this.logScroller) {
-              Text(this.logText).fontFamily('monospace').fontSize(14).fontColor('#0F172A')
-                .copyOption(CopyOptions.LocalDevice).width('100%').padding(12)
-            }.height(210).width('100%').align(Alignment.TopStart).borderRadius(8).backgroundColor('#F1F5F9')
-          }.width('100%').padding(18).borderRadius(14).backgroundColor('#FFFFFF')
+          this.operationDetails(this.logTitle, 210)
         }
-      }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').alignItems(HorizontalAlign.Start).padding({ top: 14, bottom: 10 })
     }.align(Alignment.Top).width('100%').height('100%')
   }
 
   @Builder
-  logsPage() {
-    Column({ space: 10 }) {
-      Row() {
-        Text('SD 卡飞行日志').fontSize(18).fontWeight(FontWeight.Medium).fontColor('#0F172A').layoutWeight(1)
-        Button('刷新列表').type(ButtonType.Normal).enabled(!this.busy)
-          .onClick(() => { void this.refreshLogs(); }).margin({ right: 10 })
-        Button(this.showLogDetails ? '隐藏详情' : '操作详情').type(ButtonType.Normal)
-          .enabled(this.logText.length > 0 || this.downloadedLogUri.length > 0)
-          .onClick(() => { this.showLogDetails = !this.showLogDetails; })
-      }.width('100%')
-      Text('勾选多个 .ulg 文件批量下载。操作时飞控需运行 PX4 并保持未解锁。')
-        .fontSize(13).fontColor('#475569').width('100%')
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Button('全选').type(ButtonType.Normal).enabled(!this.busy && this.px4Logs.length > 0)
-          .onClick(() => { this.selectAllLogs(); }).margin({ right: 10, bottom: 4 })
-        Button('清空选择').type(ButtonType.Normal).enabled(!this.busy && this.selectedLogPaths.length > 0)
-          .onClick(() => { this.clearLogSelection(); }).margin({ right: 10, bottom: 4 })
-        Text(`已选择 ${this.selectedLogPaths.length} / ${this.px4Logs.length} 个`)
-          .fontSize(14).fontColor('#334155').margin({ bottom: 4 })
-      }.width('100%')
-
+  flightLogTable() {
+    Column() {
+      Row({ space: 12 }) {
+        Blank().width(24)
+        Text('序号').fontSize(12).fontWeight(FontWeight.Medium).fontColor(MUTED).width(44)
+        Text('记录时间').fontSize(12).fontWeight(FontWeight.Medium).fontColor(MUTED).layoutWeight(1)
+        Text('大小').fontSize(12).fontWeight(FontWeight.Medium).fontColor(MUTED)
+      }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 10 }).backgroundColor(CANVAS)
+      Divider().color(LINE)
       if (this.px4Logs.length > 0) {
-        List({ space: 6 }) {
+        List() {
           ForEach(this.px4Logs, (file: Px4LogFile, index: number) => {
             ListItem() {
               Row({ space: 12 }) {
                 Checkbox()
+                  .width(24).height(24)
                   .shape(CheckBoxShape.CIRCLE)
+                  .selectedColor(ACCENT)
                   .select(this.selectedLogPaths.includes(file.path))
                   .hitTestBehavior(HitTestMode.None)
-                Text(`${index + 1}`).fontSize(15).fontColor('#0F172A')
-                  .constraintSize({ minWidth: 42 })
-                Text(logStartTime(file.relativePath) ?? '未知').fontSize(14).fontColor('#334155').layoutWeight(1)
-                Text(this.formatBytes(file.size)).fontSize(13).fontColor('#64748B').textAlign(TextAlign.End)
-              }.width('100%').padding(10).borderRadius(8)
-                .backgroundColor(this.selectedLogPaths.includes(file.path) ? '#EFF6FF' : '#F8FAFC')
+                Text(`${index + 1}`).fontSize(14).fontColor(MUTED).width(44)
+                Text(logStartTime(file.relativePath) ?? '未知').fontSize(14).fontColor(INK).layoutWeight(1)
+                Text(this.formatBytes(file.size)).fontSize(13).fontColor(MUTED).textAlign(TextAlign.End)
+              }.width('100%').padding({ left: 14, right: 14, top: 9, bottom: 9 })
+                .backgroundColor(this.selectedLogPaths.includes(file.path) ? SELECTED : SURFACE)
                 .onClick(() => {
                   if (!this.busy) {
                     this.toggleLogSelection(file.path);
@@ -903,20 +914,68 @@ struct Index {
                 })
             }
           }, (file: Px4LogFile, index: number) => `${index}:${file.path}`)
-        }.layoutWeight(1).width('100%')
+        }.layoutWeight(1).width('100%').divider({ strokeWidth: 1, color: LINE, startMargin: 14, endMargin: 14 })
       } else {
-        Column({ space: 8 }) {
-          Text(this.busy ? '正在读取日志列表…' : '当前没有可下载的 ULog 日志。')
-            .fontSize(14).fontColor('#64748B')
-        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center)
+        Column() {
+          Text(this.busy ? '正在读取日志列表…' : '当前没有可下载的飞行日志')
+            .fontSize(15).fontColor(MUTED)
+        }.layoutWeight(1).width('100%').justifyContent(FlexAlign.Center).padding(14)
       }
+    }.layoutWeight(1).width('100%').border({ width: 1, color: LINE })
+      .borderRadius(12).backgroundColor(SURFACE).clip(true)
+  }
 
-      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Button(`下载所选 (${this.selectedLogPaths.length})`)
-          .enabled(!this.busy && this.selectedLogPaths.length > 0)
-          .onClick(() => { void this.downloadSelectedLogs(); }).margin({ right: 10, bottom: 4 })
-        Row({ space: 6 }) {
-          Text('USB 接收').fontSize(13).fontColor('#334155')
+  @Builder
+  operationDetails(title: string, logHeight: number) {
+    Column({ space: 10 }) {
+      Row() {
+        Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
+        Button('复制日志').type(ButtonType.Normal).onClick(() => { void this.copyDiagnostics(); })
+      }.width('100%')
+      if (title !== '烧录日志' && this.downloadedLogUri) {
+        Scroll() {
+          Text(`已保存：\n${this.downloadedLogUri}`).fontSize(13).fontColor(ACCENT)
+            .copyOption(CopyOptions.LocalDevice).width('100%')
+        }.height(60).width('100%')
+      }
+      if (this.logText && (title === '烧录日志' || this.logTitle !== '烧录日志')) {
+        Scroll(this.logScroller) {
+          Text(this.logText).fontFamily('monospace').fontSize(12).fontColor(INK)
+            .copyOption(CopyOptions.LocalDevice).width('100%').padding(10)
+        }.height(logHeight).width('100%').align(Alignment.TopStart).borderRadius(8).backgroundColor(CANVAS)
+      }
+    }.width('100%').padding(12).border({ width: 1, color: LINE }).borderRadius(12).backgroundColor(SURFACE)
+  }
+
+  @Builder
+  logsPage() {
+    Column({ space: 12 }) {
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Column({ space: 4 }) {
+          Text('SD 卡飞行日志').fontSize(22).fontWeight(FontWeight.Bold).fontColor(INK)
+          if (this.logListPort) {
+            Text(this.logListPort.label).fontSize(12).fontColor(MUTED)
+          }
+        }.alignItems(HorizontalAlign.Start).margin({ right: 12, bottom: 4 })
+        Row({ space: 8 }) {
+          Button('刷新列表').type(ButtonType.Normal).enabled(!this.busy)
+            .onClick(() => { void this.refreshLogs(); })
+          Button(this.showLogDetails ? '隐藏详情' : '操作详情').type(ButtonType.Normal)
+            .enabled(this.logText.length > 0 || this.downloadedLogUri.length > 0)
+            .onClick(() => { this.showLogDetails = !this.showLogDetails; })
+        }.margin({ bottom: 4 })
+      }.width('100%')
+      this.flightLogTable()
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Row({ space: 8 }) {
+          Text(`已选 ${this.selectedLogPaths.length} / ${this.px4Logs.length}`).fontSize(13).fontColor(MUTED)
+          Button('全选').type(ButtonType.Normal).enabled(!this.busy && this.px4Logs.length > 0)
+            .onClick(() => { this.selectAllLogs(); })
+          Button('清空选择').type(ButtonType.Normal).enabled(!this.busy && this.selectedLogPaths.length > 0)
+            .onClick(() => { this.clearLogSelection(); })
+        }.margin({ right: 8, bottom: 4 })
+        Row({ space: 8 }) {
+          Text('USB 接收').fontSize(13).fontColor(MUTED)
           Select([
             { value: usbLogReadModeLabel(UsbLogReadMode.Bulk) },
             { value: usbLogReadModeLabel(UsbLogReadMode.AsyncSingle) },
@@ -927,65 +986,75 @@ struct Index {
             .value(usbLogReadModeLabel(this.usbLogReadMode))
             .enabled(!this.busy)
             .onSelect((index: number) => { this.usbLogReadMode = index as UsbLogReadMode; })
-        }.margin({ right: 10, bottom: 4 })
-        Button('清空全部日志').type(ButtonType.Normal).fontColor('#B91C1C')
+        }.margin({ bottom: 4 })
+      }.width('100%')
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+        Button('清空全部日志').type(ButtonType.Normal).fontColor(DANGER)
           .enabled(!this.busy && this.logListPort !== undefined)
-          .onClick(() => { void this.eraseAllLogs(); }).margin({ right: 10, bottom: 4 })
+          .onClick(() => { void this.eraseAllLogs(); }).margin({ right: 8, bottom: 4 })
         if (this.downloadingLog) {
           Button('取消批量下载').type(ButtonType.Normal)
             .onClick(() => { this.cancelLogDownload(); }).margin({ bottom: 4 })
+        } else {
+          Button(`下载所选 (${this.selectedLogPaths.length})`).type(ButtonType.Normal)
+            .backgroundColor(this.selectedLogPaths.length > 0 && !this.busy ? ACCENT : LINE)
+            .fontColor(this.selectedLogPaths.length > 0 && !this.busy ? SURFACE : MUTED).borderRadius(8)
+            .enabled(!this.busy && this.selectedLogPaths.length > 0)
+            .onClick(() => { void this.downloadSelectedLogs(); }).margin({ bottom: 4 })
         }
       }.width('100%')
       if (this.showLogDetails && (this.logText || this.downloadedLogUri)) {
-        Column({ space: 8 }) {
-          Row() {
-            Text('操作详情').fontSize(15).fontColor('#0F172A').layoutWeight(1)
-            Button('复制日志').type(ButtonType.Normal).onClick(() => { void this.copyDiagnostics(); })
-          }.width('100%')
-          if (this.downloadedLogUri) {
-            Scroll() {
-              Text(`已保存：\n${this.downloadedLogUri}`).fontSize(13).fontColor('#166534')
-                .copyOption(CopyOptions.LocalDevice).width('100%')
-            }.height(60).width('100%')
-          }
-          if (this.logText && this.logTitle !== '烧录日志') {
-            Scroll(this.logScroller) {
-              Text(this.logText).fontFamily('monospace').fontSize(12).fontColor('#0F172A')
-                .copyOption(CopyOptions.LocalDevice).width('100%').padding(10)
-            }.height(120).width('100%').align(Alignment.TopStart).borderRadius(8).backgroundColor('#F1F5F9')
-          }
-        }.width('100%')
+        this.operationDetails('操作详情', 96)
       }
-    }.width('100%').height('100%').alignItems(HorizontalAlign.Start).padding(12)
-      .borderRadius(14).backgroundColor('#FFFFFF')
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Start).padding({ top: 14, bottom: 10 })
+  }
+
+  @Builder
+  operationStatus() {
+    Column({ space: 8 }) {
+      Row({ space: 10 }) {
+        Blank().width(8).height(8).borderRadius(4)
+          .backgroundColor(this.error ? DANGER : this.busy || this.progress >= 100 ? ACCENT : '#8196A4')
+        Text(this.status).fontSize(13).fontColor(this.error ? DANGER : INK)
+          .layoutWeight(1).copyOption(CopyOptions.LocalDevice)
+        if (this.progress > 0) {
+          Text(`${this.progress}%`).fontSize(13).fontWeight(FontWeight.Medium).fontColor(INK)
+        }
+      }.width('100%')
+      if (this.busy || this.progress > 0) {
+        Progress({ value: this.progress, total: 100, type: ProgressType.Linear })
+          .width('100%').color(this.error ? DANGER : ACCENT).style({ strokeWidth: 4 })
+      }
+    }.width('100%').padding({ left: 14, right: 14, top: 11, bottom: 11 })
+      .border({ width: 1, color: LINE }).borderRadius(12).backgroundColor(SURFACE)
   }
 
   build() {
-    Column({ space: 10 }) {
-      Text('PX4 烧录与日志').fontSize(28).fontWeight(FontWeight.Bold).fontColor('#0F172A')
-      Tabs({ barPosition: BarPosition.Start }) {
-        TabContent() {
-          this.flashPage()
-        }.tabBar('固件烧录')
-        TabContent() {
-          this.logsPage()
-        }.tabBar('飞行日志')
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .barMode(BarMode.Fixed)
-      .onChange((index: number) => {
-        if (index === 1 && this.px4Logs.length === 0 && !this.busy) {
-          void this.refreshLogs();
+    Column() {
+      Row({ space: 12 }) {
+        Image($r('app.media.app_icon')).width(34).height(34).borderRadius(8)
+        Text('PX4 烧录与日志').fontSize(23).fontWeight(FontWeight.Bold).fontColor(SURFACE)
+      }.width('100%').padding({ left: 20, right: 20, top: 14, bottom: 14 }).backgroundColor(FRAME)
+
+      Column() {
+        Tabs({ barPosition: BarPosition.Start }) {
+          TabContent() {
+            this.flashPage()
+          }.tabBar(SubTabBarStyle.of('固件烧录').indicator({ color: ACCENT, height: 3, borderRadius: 2 })
+            .labelStyle({ selectedColor: ACCENT, unselectedColor: MUTED }))
+          TabContent() {
+            this.logsPage()
+          }.tabBar(SubTabBarStyle.of('飞行日志').indicator({ color: ACCENT, height: 3, borderRadius: 2 })
+            .labelStyle({ selectedColor: ACCENT, unselectedColor: MUTED }))
         }
-      })
-      Column({ space: 8 }) {
-        Text(this.status)
-          .fontSize(14).fontColor(this.error ? '#B91C1C' : '#334155')
-          .copyOption(CopyOptions.LocalDevice).width('100%')
-        Progress({ value: this.progress, total: 100, type: ProgressType.Linear }).width('100%')
-      }.width('100%').alignItems(HorizontalAlign.Start).padding(10).borderRadius(12).backgroundColor('#FFFFFF')
-    }.padding(16).width('100%').height('100%')
-      .alignItems(HorizontalAlign.Start).backgroundColor('#F1F5F9')
+        .width('100%').layoutWeight(1).barMode(BarMode.Fixed).barHeight(46).barBackgroundColor(SURFACE)
+        .onChange((index: number) => {
+          if (index === 1 && this.px4Logs.length === 0 && !this.busy) {
+            void this.refreshLogs();
+          }
+        })
+        this.operationStatus()
+      }.width('100%').layoutWeight(1).constraintSize({ maxWidth: 1240 }).padding({ left: 16, right: 16, bottom: 12 })
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(CANVAS)
   }
 }
