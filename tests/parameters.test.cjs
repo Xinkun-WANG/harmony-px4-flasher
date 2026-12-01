@@ -10,7 +10,9 @@ if (!build) {
 const { encodeMavlink2, MavlinkStreamParser } = require(path.join(build, 'MavlinkFtp.js'));
 const { MavlinkParameterClient, parseParameterInput, formatParameterValue, Px4ParameterType } =
   require(path.join(build, 'MavlinkParameters.js'));
-const { parameterGroup, parseParameterMetadata } = require(path.join(build, 'ParameterMetadata.js'));
+const { parameterBitEnabled, parameterChoiceIndex, parameterGroup, parseParameterMetadata, setParameterBit } =
+  require(path.join(build, 'ParameterMetadata.js'));
+const { exportParameterFile, planParameterImport } = require(path.join(build, 'ParameterFile.js'));
 
 test('uses the PX4 firmware group and descriptions for known parameters', () => {
   const metadata = parseParameterMetadata(JSON.stringify({
@@ -42,6 +44,23 @@ test('the packaged PX4 catalog provides reference groups and descriptions offlin
   assert.equal(metadata.get('MC_ROLL_P').group, 'Multicopter Attitude Control');
   assert.equal(metadata.get('MPC_XY_VEL_MAX').units, 'm/s');
   assert.ok(metadata.get('SENS_BOARD_ROT').longDescription.length > 0);
+  assert.equal(metadata.get('COM_ARM_AUTH_MET').values.find(choice => choice.value === 1).description, 'two step arm');
+  assert.equal(metadata.get('SDLOG_PROFILE').bitmask.find(choice => choice.value === 3).description, 'System identification');
+});
+
+test('matches float32 enumeration values and toggles only the selected int32 bit', () => {
+  const info = parseParameterMetadata(JSON.stringify({ parameters: [{
+    name: 'TEST_CHOICES',
+    values: [{ value: 0, description: 'Disabled' }, { value: 0.1, description: 'Limited' }],
+    bitmask: [{ index: 31, description: 'High bit' }, { index: 32, description: 'Out of range' },
+      { index: 31, description: 'Duplicate' }],
+  }] })).get('TEST_CHOICES');
+  assert.equal(parameterChoiceIndex(info.values, Math.fround(0.1), true), 1);
+  assert.deepEqual(info.bitmask, [{ value: 31, description: 'High bit' }]);
+  const value = setParameterBit(0x400, 31, true);
+  assert.equal(value, -2147482624);
+  assert.equal(parameterBitEnabled(value, 31), true);
+  assert.equal(setParameterBit(value, 31, false), 0x400);
 });
 
 const { Int32, Float32 } = Px4ParameterType;
@@ -210,4 +229,73 @@ test('validates numbers and displays round-trip float32 values concisely', () =>
   assert.throws(() => parseParameterInput('1e40', Float32), /float32/);
   assert.equal(parseParameterInput('-2147483648', Int32), -2147483648);
   assert.equal(formatParameterValue(parseParameterInput('0.1', Float32), Float32), '0.1');
+});
+
+test('round-trips a complete QGC parameter file at float32 and int32 precision', () => {
+  const parameters = [
+    { name: 'MIN', type: Int32, value: -2147483648 },
+    { name: 'MAX', type: Int32, value: 2147483647 },
+    { name: 'DECIMAL', type: Float32, value: Math.fround(1 / 30) },
+    { name: 'SMALL', type: Float32, value: Math.fround(1e-45) },
+    { name: 'SIGN', type: Float32, value: -0 },
+    { name: 'NAN', type: Float32, value: NaN },
+    { name: 'LIMIT', type: Float32, value: -Infinity },
+  ];
+  const text = exportParameterFile(SYSTEM, parameters);
+  assert.match(text, /^7\t1\tMIN\t-2147483648\t6$/m);
+  assert.match(text, /^7\t1\tSIGN\t-0\t9$/m);
+  assert.match(text, /^7\t1\tNAN\tnan\t9$/m);
+  assert.match(text, /^7\t1\tLIMIT\t-inf\t9$/m);
+  const plan = planParameterImport('\uFEFF' + text.replaceAll('\n', '\r\n'), parameters);
+  assert.deepEqual(plan, { sourceSystemId: SYSTEM, changes: [], skipped: [], unchanged: parameters.length });
+});
+
+test('previews compatible changes and explains every skipped row in a QGC import', () => {
+  const count = { name: 'COUNT', type: Int32, value: 7 };
+  const params = [
+    count,
+    { name: 'FILTER', type: Float32, value: 1 },
+    { name: 'SAME', type: Float32, value: Math.fround(0.1) },
+    { name: 'LIMIT', type: Float32, value: 0 },
+  ];
+  const plan = planParameterImport(`# QGC
+42 1 COUNT 123 6
+42\t1\tSAME\t0.10000000149\t9
+42 1 LEGACY 5 6
+42 1 FILTER 2 6
+42 55 COUNT 2 6
+42 1 LIMIT Inf 9
+`, params);
+  assert.equal(plan.sourceSystemId, 42);
+  assert.deepEqual(plan.changes, [{ current: count, value: 123 }]);
+  assert.equal(plan.unchanged, 1);
+  assert.deepEqual(plan.skipped.map(item => item.name), ['LEGACY', 'FILTER', 'COUNT', 'LIMIT']);
+  assert.match(plan.skipped[1].reason, /类型/);
+});
+
+test('rejects invalid layouts, duplicate names, mixed systems and out-of-range values before import', () => {
+  const baseline = [{ name: 'COUNT', type: Int32, value: 7 }];
+  assert.throws(() => planParameterImport('# comment only\n', baseline), /没有参数记录/);
+  assert.throws(() => planParameterImport('7 1 COUNT 2 6 unexpected', baseline), /第 1 行/);
+  assert.throws(() => planParameterImport('7 1 COUNT 8 6\n7 1 COUNT 9 6', baseline), /重复/);
+  assert.throws(() => planParameterImport('7 1 COUNT 8 6\n8 1 NEXT 9 6', baseline), /飞控 ID/);
+  assert.throws(() => planParameterImport('7 1 COUNT 2147483648 6', baseline), /int32/);
+});
+
+test('restores a QGC parameter backup with a separate readback for each changed value', async () => {
+  const backup = [
+    { name: 'COUNT', type: Int32, value: 10 },
+    { name: 'FILTER', type: Float32, value: Math.fround(0.1) },
+  ];
+  const server = new MockParameters(backup.map(parameter => ({ ...parameter, value: 0 })));
+  const client = new MavlinkParameterClient(server);
+  await client.connect();
+  const plan = planParameterImport(exportParameterFile(SYSTEM, backup), await client.list());
+  const saved = [];
+  for (const change of plan.changes) {
+    saved.push(await client.write(change.current, change.value));
+  }
+  assert.deepEqual(saved, backup);
+  assert.deepEqual(server.reads, ['COUNT', 'COUNT', 'FILTER', 'FILTER']);
+  assert.deepEqual(server.writes, backup.map(parameter => parameter.value));
 });

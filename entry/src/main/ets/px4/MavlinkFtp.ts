@@ -3,7 +3,8 @@ import type { SerialTransport } from './Protocol';
 import { metadataFtpPath, parameterMetadataFile } from './ParameterMetadata';
 
 const HEARTBEAT_ID = 0;
-const COMMAND_LONG = 76;
+export const SYSTEM_TIME_ID = 2;
+export const COMMAND_LONG = 76;
 const FILE_TRANSFER_ID = 110;
 const COMPONENT_INFORMATION = 395;
 const COMPONENT_METADATA = 397;
@@ -48,6 +49,7 @@ const LOG_ROOT = '/fs/microsd/log';
 const ULOG_MAGIC: number[] = [0x55, 0x4c, 0x6f, 0x67, 0x01, 0x12, 0x35];
 
 export interface MavlinkFrame {
+  version: number;
   systemId: number;
   componentId: number;
   messageId: number;
@@ -173,11 +175,16 @@ function crcExtra(messageId: number): number | undefined {
     return HEARTBEAT_CRC;
   }
   switch (messageId) {
+    case 1: return 124; // SYS_STATUS
+    case SYSTEM_TIME_ID: return 137;
     case 20: return 214; // PARAM_REQUEST_READ
     case 21: return 159; // PARAM_REQUEST_LIST
     case 22: return 220; // PARAM_VALUE
     case 23: return 168; // PARAM_SET
+    case 24: return 24; // GPS_RAW_INT
+    case 30: return 39; // ATTITUDE
     case COMMAND_LONG: return 152;
+    case 77: return 143; // COMMAND_ACK
     case FILE_TRANSFER_ID: return FILE_TRANSFER_CRC;
     case LOG_REQUEST_LIST: return 128;
     case LOG_ENTRY: return 56;
@@ -185,6 +192,9 @@ function crcExtra(messageId: number): number | undefined {
     case LOG_DATA: return 134;
     case LOG_ERASE: return 237;
     case LOG_REQUEST_END: return 203;
+    case 147: return 154; // BATTERY_STATUS
+    case 148: return 178; // AUTOPILOT_VERSION
+    case 253: return 83; // STATUSTEXT
     case COMPONENT_INFORMATION: return 0;
     case COMPONENT_METADATA: return 182;
     default: return undefined;
@@ -209,6 +219,33 @@ export function encodeMavlink2(messageId: number, payload: Uint8Array, sequence:
   frame[checksumOffset] = crc & 0xff;
   frame[checksumOffset + 1] = crc >>> 8;
   return frame;
+}
+
+export function encodeMavlink1(messageId: number, payload: Uint8Array, sequence: number,
+  systemId: number = 255, componentId: number = 190): Uint8Array {
+  if (messageId < 0 || messageId > 255 || payload.length > 255) {
+    throw new Error('MAVLink 1 消息参数无效。');
+  }
+  const checksumOffset = 6 + payload.length;
+  const frame = new Uint8Array(checksumOffset + 2);
+  frame.set([0xfe, payload.length, sequence & 0xff, systemId, componentId, messageId]);
+  frame.set(payload, 6);
+  new DataView(frame.buffer).setUint16(checksumOffset, frameCrc(frame, checksumOffset, crcExtra(messageId) ?? 0), true);
+  return frame;
+}
+
+export function requestMessagePayload(messageId: number, systemId: number, componentId: number): Uint8Array {
+  return commandPayload(REQUEST_MESSAGE, messageId, systemId, componentId);
+}
+
+export function commandPayload(command: number, param1: number, systemId: number, componentId: number): Uint8Array {
+  const payload = new Uint8Array(33);
+  const view = new DataView(payload.buffer);
+  view.setFloat32(0, param1, true);
+  view.setUint16(28, command, true);
+  payload[30] = systemId;
+  payload[31] = componentId;
+  return payload;
 }
 
 export class MavlinkStreamParser {
@@ -281,6 +318,7 @@ export class MavlinkStreamParser {
       incomplete = -1;
       start += frameLength;
       frames.push({
+        version: v2 ? 2 : 1,
         systemId: frame[v2 ? 5 : 3],
         componentId: frame[v2 ? 6 : 4],
         messageId,
@@ -318,7 +356,7 @@ function encodeText(text: string): Uint8Array {
   return Uint8Array.from(bytes);
 }
 
-function decodeText(data: Uint8Array): string {
+export function decodeText(data: Uint8Array): string {
   let text = '';
   for (let index = 0; index < data.length;) {
     const first = data[index++];
@@ -456,6 +494,50 @@ export function isPx4Heartbeat(frame: MavlinkFrame): boolean {
     frame.payload.length >= 6 && frame.payload[5] === 12;
 }
 
+export async function waitForPx4Heartbeat(reader: MavlinkFrameReader, deadline: number,
+  cancelled?: () => boolean): Promise<MavlinkFrame | undefined> {
+  while (Date.now() < deadline && !cancelled?.()) {
+    const frame = await reader.nextFrame(Math.min(deadline, Date.now() + 250));
+    if (frame && isPx4Heartbeat(frame)) {
+      return frame;
+    }
+  }
+  return undefined;
+}
+
+export async function offerPx4SystemTime(heartbeat: MavlinkFrame,
+  send: (payload: Uint8Array) => Promise<void>): Promise<string> {
+  if (heartbeat.signed) {
+    return '已跳过授时，暂不支持带 MAVLink 签名的连接。';
+  }
+  if (((heartbeat.payload[6] ?? 0) & 0x80) !== 0) {
+    return '飞控已解锁，已跳过授时。';
+  }
+  const unixMicros = Date.now() * 1000;
+  if (!Number.isSafeInteger(unixMicros) || unixMicros < 978307200000000) {
+    return '鸿蒙设备的系统时间无效，已跳过授时。';
+  }
+  const payload = new Uint8Array(12);
+  const view = new DataView(payload.buffer);
+  view.setUint32(0, unixMicros % 0x100000000, true);
+  view.setUint32(4, Math.floor(unixMicros / 0x100000000), true);
+  // PX4 only uses time_unix_usec to set its clock. Leave time_boot_ms at zero.
+  try {
+    await send(payload);
+    return '已通过 MAVLink 发送鸿蒙设备时间。';
+  } catch (error) {
+    return `授时发送失败 · ${(error as Error).message}`;
+  }
+}
+
+export async function synchronizePx4Time(transport: SerialTransport): Promise<string> {
+  const frame = await waitForPx4Heartbeat(new MavlinkFrameReader(transport), Date.now() + 6000);
+  if (frame) {
+    return offerPx4SystemTime(frame, payload => writeAll(transport, encodeMavlink2(SYSTEM_TIME_ID, payload, 0)));
+  }
+  throw new Error('未收到 PX4 MAVLink 心跳。请确认飞控处于 PX4 运行态。');
+}
+
 export class MavlinkFtpClient {
   private transport: SerialTransport;
   private frameReader: MavlinkFrameReader;
@@ -498,8 +580,14 @@ export class MavlinkFtpClient {
       if (((frame.payload[6] ?? 0) & 0x80) !== 0) {
         throw new Error('飞控已解锁，无法操作日志。请先解除武装。');
       }
+      const firstConnection = this.targetSystemId === 0;
       this.targetSystemId = frame.systemId;
       this.targetComponentId = frame.componentId;
+      if (firstConnection) {
+        const result = await offerPx4SystemTime(frame,
+          payload => writeAll(this.transport, this.messageFrame(SYSTEM_TIME_ID, payload)));
+        this.diagnostic?.(result);
+      }
       return;
     }
     throw new Error('没有收到 PX4 MAVLink 心跳。日志下载需要飞控运行 PX4，而不是停留在引导程序。');
@@ -760,12 +848,7 @@ export class MavlinkFtpClient {
   }
 
   private async requestMetadataPath(messageId: number, uriOffset: number): Promise<string | undefined> {
-    const payload = new Uint8Array(33);
-    const view = new DataView(payload.buffer);
-    view.setFloat32(0, messageId, true);
-    view.setUint16(28, REQUEST_MESSAGE, true);
-    payload[30] = this.targetSystemId;
-    payload[31] = this.targetComponentId;
+    const payload = requestMessagePayload(messageId, this.targetSystemId, this.targetComponentId);
     await writeAll(this.transport, this.messageFrame(COMMAND_LONG, payload));
     const reply = await this.waitVehicleFrame(messageId, Date.now() + 900);
     if (!reply) {

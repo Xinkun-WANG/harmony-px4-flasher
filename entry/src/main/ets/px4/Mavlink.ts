@@ -1,5 +1,8 @@
 import { writeAll } from './Protocol';
 import type { SerialTransport } from './Protocol';
+import { MavlinkFrameReader, SYSTEM_TIME_ID, waitForPx4Heartbeat } from './MavlinkFtp';
+
+const REBOOT_COMMAND = 246;
 
 function accumulate(value: number, crc: number): number {
   let mix = (value ^ crc) & 0xff;
@@ -67,18 +70,77 @@ export class Px4HeartbeatParser {
   }
 }
 
-export function rebootCommand(systemId: number): Uint8Array {
-  // MAVLink 1 COMMAND_LONG, MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
-  // param1 = 3 requests a reboot that stays in the bootloader.
+export function rebootCommand(systemId: number, bootloader: boolean = true): Uint8Array {
+  // MAVLink 1 COMMAND_LONG. Parameter 1 selects normal or bootloader reboot.
   const packet = new Uint8Array(41);
   packet.set([0xfe, 33, 0, 255, 190, 76]);
   const view = new DataView(packet.buffer);
-  view.setFloat32(6, 3, true);
-  view.setUint16(34, 246, true);
+  view.setFloat32(6, bootloader ? 3 : 1, true);
+  view.setUint16(34, REBOOT_COMMAND, true);
   packet[36] = systemId;
   packet[37] = 1;
   view.setUint16(39, frameCrc(packet, 39, 152), true);
   return packet;
+}
+
+async function readFlightUptime(reader: MavlinkFrameReader, systemId: number): Promise<number | undefined> {
+  const deadline = Date.now() + 1200;
+  for (let frame = await reader.nextFrame(deadline); frame; frame = await reader.nextFrame(deadline)) {
+    if (frame.systemId !== systemId || frame.componentId !== 1) {
+      continue;
+    }
+    const offset = frame.messageId === 30 ? 0 : frame.messageId === SYSTEM_TIME_ID ? 8 : -1;
+    if (offset >= 0) {
+      const bytes = frame.payload;
+      const uptime = ((bytes[offset] ?? 0) | ((bytes[offset + 1] ?? 0) << 8) |
+        ((bytes[offset + 2] ?? 0) << 16) | ((bytes[offset + 3] ?? 0) << 24)) >>> 0;
+      if (uptime > 0) {
+        return uptime;
+      }
+    }
+  }
+  return undefined;
+}
+
+export async function requestFirmwareReboot(transport: SerialTransport, systemId: number,
+  checkBootTime: boolean): Promise<number | undefined> {
+  const reader = new MavlinkFrameReader(transport);
+  const uptime = checkBootTime ? await readFlightUptime(reader, systemId) : undefined;
+  const heartbeat = await waitForPx4Heartbeat(reader, Date.now() + 6000);
+  if (!heartbeat || heartbeat.systemId !== systemId) {
+    throw new Error('未收到参数来源飞控的 MAVLink 心跳。');
+  }
+  if (heartbeat.signed || ((heartbeat.payload[6] ?? 0) & 0x80) !== 0) {
+    throw new Error(heartbeat.signed ? '暂不支持通过签名 MAVLink 连接重启飞控。' : '飞控已解锁，请解除武装后重试。');
+  }
+  await writeAll(transport, rebootCommand(systemId, false));
+  // USB can disconnect before the ACK arrives. The caller verifies the restart.
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline) {
+    const reply = await reader.nextFrame(deadline).catch(() => undefined);
+    if (!reply) {
+      break;
+    }
+    if (reply.systemId === systemId && reply.componentId === 1 && reply.messageId === 77 &&
+        reply.payload[0] === (REBOOT_COMMAND & 0xff) && (reply.payload[1] ?? 0) === (REBOOT_COMMAND >>> 8)) {
+      const result = reply.payload[2] ?? 0;
+      if (result !== 0 && result !== 5) {
+        throw new Error(`飞控拒绝重启请求（MAV_RESULT ${result}）。`);
+      }
+      break;
+    }
+  }
+  return uptime;
+}
+
+export async function confirmFirmwareHeartbeat(transport: SerialTransport, systemId: number,
+  checkBootTime: boolean, timeout: number = 6000): Promise<number | undefined> {
+  const reader = new MavlinkFrameReader(transport);
+  const heartbeat = await waitForPx4Heartbeat(reader, Date.now() + timeout);
+  if (!heartbeat || heartbeat.systemId !== systemId) {
+    throw new Error('未收到原飞控的 PX4 心跳。');
+  }
+  return checkBootTime ? readFlightUptime(reader, systemId) : undefined;
 }
 
 export async function requestBootloader(transport: SerialTransport): Promise<void> {

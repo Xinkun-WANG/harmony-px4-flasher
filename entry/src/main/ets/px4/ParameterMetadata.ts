@@ -1,9 +1,16 @@
+export interface Px4ParameterChoice {
+  value: number;
+  description: string;
+}
+
 export interface Px4ParameterInfo {
   group: string;
   shortDescription: string;
   longDescription: string;
   units: string;
   rebootRequired: boolean;
+  values?: Px4ParameterChoice[];
+  bitmask?: Px4ParameterChoice[];
 }
 
 export interface ParameterMetadataFile {
@@ -13,6 +20,42 @@ export interface ParameterMetadataFile {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function parseChoices(entries: unknown, field: 'value' | 'index'): Px4ParameterChoice[] {
+  const choices: Px4ParameterChoice[] = [];
+  const seen = new Set<number>();
+  if (!Array.isArray(entries)) {
+    return choices;
+  }
+  for (const entry of entries as unknown[]) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    const fields = entry as Record<string, unknown>;
+    const value = fields[field];
+    const description = text(fields.description);
+    if (typeof value !== 'number' || !Number.isFinite(value) || !description || seen.has(value) ||
+        (field === 'index' && (!Number.isInteger(value) || value < 0 || value > 31))) {
+      continue;
+    }
+    choices.push({ value, description });
+    seen.add(value);
+  }
+  return choices;
+}
+
+export function parameterChoiceIndex(choices: Px4ParameterChoice[], value: number, float32: boolean): number {
+  return choices.findIndex(choice => Object.is(float32 ? Math.fround(choice.value) : choice.value, value));
+}
+
+export function parameterBitEnabled(value: number, index: number): boolean {
+  return (value & (1 << index)) !== 0;
+}
+
+export function setParameterBit(value: number, index: number, enabled: boolean): number {
+  const mask = 1 << index;
+  return enabled ? value | mask : value & ~mask;
 }
 
 export function metadataFtpPath(uri: string): string | undefined {
@@ -64,13 +107,22 @@ export function parseParameterMetadata(json: string): Map<string, Px4ParameterIn
     if (!name) {
       continue;
     }
-    result.set(name, {
+    const info: Px4ParameterInfo = {
       group: text(fields.group),
       shortDescription: text(fields.shortDesc),
       longDescription: text(fields.longDesc),
       units: text(fields.units),
       rebootRequired: fields.rebootRequired === true,
-    });
+    };
+    const values = parseChoices(fields.values, 'value');
+    const bitmask = parseChoices(fields.bitmask, 'index');
+    if (values.length > 0) {
+      info.values = values;
+    }
+    if (bitmask.length > 0) {
+      info.bitmask = bitmask;
+    }
+    result.set(name, info);
   }
   return result;
 }

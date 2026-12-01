@@ -9,7 +9,11 @@ if (!build) {
   throw new Error('Set PX4_TEST_BUILD to the directory containing compiled protocol modules.');
 }
 const { Px4Bootloader, flashCrc, makeFirmware, parsePackage } = require(path.join(build, 'Protocol.js'));
-const { Px4HeartbeatParser, rebootCommand, requestBootloader } = require(path.join(build, 'Mavlink.js'));
+const { Px4HeartbeatParser, rebootCommand, requestBootloader, requestFirmwareReboot } =
+  require(path.join(build, 'Mavlink.js'));
+const { encodeMavlink1, encodeMavlink2, MavlinkStreamParser, synchronizePx4Time } =
+  require(path.join(build, 'MavlinkFtp.js'));
+const { formatVehicleClock, monitorPx4Vehicle } = require(path.join(build, 'MavlinkVehicle.js'));
 const { FLASH_CONNECT_RETRY_MS, FIRMWARE_TARGETS, isSupportedPx4Usb, isSupportedPx4UsbId,
   projectFirmwareCandidates, retryFor } = require(path.join(build, 'Workflow.js'));
 
@@ -206,6 +210,223 @@ test('checks PX4 heartbeat CRC across reads and refuses to reboot an armed vehic
   const command = rebootCommand(7);
   assert.equal(Buffer.from(command).toString('hex'),
     'fe2100ffbe4c00004040000000000000000000000000000000000000000000000000f600070100b74e');
+});
+
+test('sends SYSTEM_TIME with Unix microseconds and the MAVLink checksum after a PX4 heartbeat', async t => {
+  t.mock.method(Date, 'now', () => 1796099696789);
+  const frame = heartbeat(false);
+  const incoming = [frame.subarray(0, 4), frame.subarray(4)];
+  const written = [];
+  const io = {
+    read: async buffer => {
+      assert.deepEqual(written, []);
+      const fragment = incoming.shift();
+      buffer.set(fragment);
+      return fragment.length;
+    },
+    write: async buffer => {
+      const count = Math.min(5, buffer.length);
+      written.push(...buffer.subarray(0, count));
+      return count;
+    },
+  };
+
+  assert.match(await synchronizePx4Time(io), /已通过 MAVLink 发送/);
+  assert.equal(Buffer.from(written).toString('hex'), 'fd07000000ffbe0200000886680c8b61068bd3');
+});
+
+test('skips SYSTEM_TIME when the PX4 heartbeat is armed or the host time is invalid', async t => {
+  let now = 1796099696789;
+  t.mock.method(Date, 'now', () => now);
+  for (const armed of [true, false]) {
+    const frame = heartbeat(armed);
+    const io = {
+      read: async buffer => {
+        buffer.set(frame);
+        return frame.length;
+      },
+      write: async () => assert.fail('SYSTEM_TIME must not be sent'),
+    };
+    assert.match(await synchronizePx4Time(io), armed ? /已解锁/ : /系统时间无效/);
+    now = 0;
+  }
+});
+
+test('requests a normal reboot for the expected disarmed PX4 and reports a rejected command', async t => {
+  let now = 1796099696789;
+  t.mock.method(Date, 'now', () => now);
+  for (const [systemId, armed] of [[7, false], [9, false], [7, true]]) {
+    const queue = [...heartbeat(armed)];
+    const writes = [];
+    const io = {
+      read: async (buffer, timeout) => {
+        const bytes = queue.splice(0, buffer.length);
+        buffer.set(bytes);
+        now += bytes.length === 0 ? timeout : 0;
+        return bytes.length;
+      },
+      write: async buffer => {
+        writes.push(Buffer.from(buffer));
+        queue.push(...encodeMavlink2(77, Uint8Array.of(246, 0, 2), 0, 7, 1));
+        return buffer.length;
+      },
+    };
+    await assert.rejects(requestFirmwareReboot(io, systemId, false),
+      systemId !== 7 ? /参数来源飞控/ : armed ? /已解锁/ : /MAV_RESULT 2/);
+    assert.equal(writes.length, systemId === 7 && !armed ? 1 : 0);
+    if (writes.length > 0) {
+      assert.equal(writes[0].readFloatLE(6), 1);
+      assert.equal(writes[0][36], 7);
+      assert.equal(new MavlinkStreamParser().push(writes[0])[0].messageId, 76);
+    }
+  }
+});
+
+test('reports PX4 firmware, status, and reassembled status text from the connected system', async t => {
+  let now = 1796099696789;
+  t.mock.method(Date, 'now', () => now);
+  const connected = Uint8Array.of(0, 0, 4, 10, 2, 12, 1, 4, 3);
+  const battery = Buffer.alloc(31);
+  battery.writeUInt16LE(16250, 14);
+  battery[30] = 78;
+  const gps = Buffer.alloc(30);
+  gps[28] = 6;
+  gps[29] = 17;
+  const version = Buffer.alloc(60);
+  version.fill(0xaa, 8, 16);
+  version.writeUInt32LE(0x011006ff, 16);
+  const line = `${'X'.repeat(49)}电池正常`;
+  const text = Buffer.from(line);
+  const first = Buffer.alloc(54);
+  first[0] = 4;
+  text.copy(first, 1, 0, 50);
+  first[51] = 19;
+  const last = Buffer.alloc(54);
+  last[0] = 4;
+  text.copy(last, 1, 50);
+  last[51] = 19;
+  last[53] = 1;
+  const incoming = [
+    encodeMavlink2(0, connected, 0, 7, 1),
+    encodeMavlink2(1, battery, 1, 7, 1),
+    encodeMavlink2(24, gps, 2, 7, 1),
+    encodeMavlink2(148, version, 3, 7, 1),
+    encodeMavlink2(253, Uint8Array.of(4, 66), 4, 8, 1),
+    encodeMavlink2(253, first, 5, 7, 1),
+    encodeMavlink2(253, last, 6, 7, 1),
+  ];
+  const queue = incoming.flatMap(frame => Array.from(frame));
+  const parser = new MavlinkStreamParser();
+  const outgoing = [];
+  const cancellation = { cancelled: false };
+  const snapshots = [];
+  await monitorPx4Vehicle({
+    read: async (buffer, timeout) => {
+      const bytes = queue.splice(0, Math.min(19, buffer.length));
+      buffer.set(bytes);
+      now += bytes.length === 0 ? timeout : 0;
+      return bytes.length;
+    },
+    write: async buffer => {
+      outgoing.push(...parser.push(buffer));
+      return buffer.length;
+    },
+  }, cancellation, status => {
+    snapshots.push(status);
+    cancellation.cancelled = snapshots.length === 2;
+  });
+  const status = snapshots.at(-1);
+  assert.equal(status.systemId, 7);
+  assert.equal(status.armed, false);
+  assert.equal(status.mode, 'VTOL 起飞');
+  assert.equal(status.battery, '16.25 V · 78%');
+  assert.equal(status.gps, 'RTK 固定 · 17 颗');
+  assert.equal(status.firmware, 'PX4 1.16.6');
+  assert.deepEqual(status.messages.map(message => [message.severity, message.text]), [[4, line]]);
+  assert.deepEqual(outgoing.map(frame => frame.messageId), [0, 76, 2]);
+  assert.equal(outgoing[0].payload[4], 6);
+  assert.equal(Buffer.from(outgoing[1].payload).readFloatLE(0), 148);
+  assert.deepEqual([...outgoing[1].payload.slice(30, 32)], [7, 1]);
+});
+
+test('wakes a quiet MAVLink 1 link and reads telemetry, clock and legacy firmware version', async t => {
+  const start = 1796099696789;
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  const parser = new MavlinkStreamParser();
+  const incoming = [];
+  const cancellation = { cancelled: false };
+  const clock = Buffer.alloc(12);
+  clock.writeBigUInt64LE(BigInt(start) * 1000n);
+  const firmware = Buffer.alloc(60);
+  firmware.set(Buffer.from('aabbccdd78563412', 'hex'), 36);
+  const battery = Buffer.alloc(36);
+  battery.fill(0xff, 10, 30);
+  battery.writeUInt16LE(4200, 10);
+  battery.writeUInt16LE(4100, 12);
+  battery[35] = 90;
+  const gps = Buffer.alloc(30);
+  gps[28] = 3;
+  gps[29] = 11;
+  let status;
+  let sequence = 0;
+  const respond = (id, data) => incoming.push(...encodeMavlink1(id, data, sequence++, 7, 1));
+  await monitorPx4Vehicle({
+    read: async (buffer, timeout) => {
+      const bytes = incoming.splice(0, buffer.length);
+      buffer.set(bytes);
+      now += bytes.length === 0 ? timeout : 0;
+      assert.ok(now - start < 6000, 'telemetry did not arrive after probing');
+      return bytes.length;
+    },
+    write: async frameBytes => {
+      const [frame] = parser.push(frameBytes);
+      assert.equal(frame.version, 1);
+      if (frame.messageId === 0) {
+        incoming.push(...heartbeat(false));
+      } else if (frame.messageId === 76) {
+        const payload = Buffer.from(frame.payload);
+        const command = payload.readUInt16LE(28);
+        const targetMessage = payload.readFloatLE(0);
+        if (command === 520) {
+          respond(148, firmware);
+        } else if (targetMessage === 2) {
+          respond(2, clock);
+        } else if (targetMessage === 24) {
+          respond(24, gps);
+        } else if (targetMessage === 147) {
+          respond(147, battery);
+        }
+      }
+      return frameBytes.length;
+    },
+  }, cancellation, snapshot => {
+    status = snapshot;
+    cancellation.cancelled = Boolean(status.firmware && status.clock && status.gps && status.battery);
+  });
+  assert.equal(status.firmware, 'PX4 Git 12345678');
+  assert.equal(status.firmwareReported, true);
+  assert.equal(status.clock.unixMillis, start);
+  assert.ok(status.clock.receivedAt >= start);
+  assert.equal(status.battery, '8.30 V · 90%');
+  assert.equal(status.gps, '3D 定位 · 11 颗');
+});
+
+test('shows a reported UTC clock in the device timezone and compares absolute time at receipt', t => {
+  const timezone = process.env.TZ;
+  process.env.TZ = 'Asia/Shanghai';
+  t.after(() => {
+    if (timezone === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = timezone;
+    }
+  });
+  const unixMillis = Date.UTC(2026, 11, 1, 9, 37, 1);
+  assert.equal(formatVehicleClock({ unixMillis, receivedAt: unixMillis + 200 }),
+    '2026-12-01 17:37:01 UTC+08:00 · 与本机相差不到 1 秒');
+  assert.equal(formatVehicleClock({ unixMillis, receivedAt: unixMillis + 8000 }),
+    '2026-12-01 17:37:01 UTC+08:00 · 比本机慢 8 秒');
 });
 
 test('retries connection attempts throughout the five-second window', async () => {

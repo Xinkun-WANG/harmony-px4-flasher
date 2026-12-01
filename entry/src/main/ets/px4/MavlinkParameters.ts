@@ -1,4 +1,5 @@
-import { encodeMavlink2, isPx4Heartbeat, MavlinkFrameReader, MavlinkFtpClient } from './MavlinkFtp';
+import { encodeMavlink2, isPx4Heartbeat, MavlinkFrameReader, MavlinkFtpClient, offerPx4SystemTime,
+  SYSTEM_TIME_ID } from './MavlinkFtp';
 import { writeAll } from './Protocol';
 import type { SerialTransport } from './Protocol';
 
@@ -93,17 +94,20 @@ export class MavlinkParameterClient {
   private transport: SerialTransport;
   private reader: MavlinkFrameReader;
   private checkCancelled?: () => void;
+  private diagnostic?: (message: string) => void;
   private sequence: number = 0;
   private target: number = 0;
   private armed: boolean = false;
 
-  constructor(transport: SerialTransport, readBytes: number = 1024, checkCancelled?: () => void) {
+  constructor(transport: SerialTransport, readBytes: number = 1024, checkCancelled?: () => void,
+    diagnostic?: (message: string) => void) {
     this.transport = transport;
     this.reader = new MavlinkFrameReader(transport, readBytes);
     this.checkCancelled = checkCancelled;
+    this.diagnostic = diagnostic;
   }
 
-  async connect(): Promise<number> {
+  async connect(expectedSystemId?: number): Promise<number> {
     const deadline = Date.now() + 6000;
     for (let frame = await this.reader.nextFrame(deadline, this.checkCancelled); frame;
       frame = await this.reader.nextFrame(deadline, this.checkCancelled)) {
@@ -111,8 +115,13 @@ export class MavlinkParameterClient {
         if (frame.signed) {
           throw new Error('暂不支持带 MAVLink 签名的参数操作。');
         }
+        if (expectedSystemId !== undefined && frame.systemId !== expectedSystemId) {
+          throw new Error('飞控系统 ID 已变化。');
+        }
         this.target = frame.systemId;
         this.armed = ((frame.payload[6] ?? 0) & 0x80) !== 0;
+        const result = await offerPx4SystemTime(frame, payload => this.send(SYSTEM_TIME_ID, payload));
+        this.diagnostic?.(result);
         return this.target;
       }
     }
