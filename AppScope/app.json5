@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.thrustalloc.px4flasher",
     "vendor": "ThrustAlloc",
-    "versionCode": 1000002,
-    "versionName": "0.3.0",
+    "versionCode": 1000003,
+    "versionName": "0.4.0",
     "label": "$string:app_name",
     "icon": "$media:app_icon"
   }
