@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { ErrorEvent, MessageEvents, worker } from '@kit.ArkTS';
 import type { LogDownloadReporter } from './LogDownload';
 import { UsbLogCommandKind, UsbLogReplyKind } from './UsbLogWorkerProtocol';
@@ -12,7 +13,7 @@ export class UsbLogDownloadWorker {
     try {
       thread = new worker.ThreadWorker('entry/ets/workers/UsbLogWorker.ets');
     } catch (error) {
-      return Promise.reject(new Error(`无法创建 USB 日志工作线程 · ${(error as Error).message}`));
+      return Promise.reject(new Error(translate('无法创建 USB 日志工作线程 · {0}', (error as Error).message)));
     }
     this.thread = thread;
     return new Promise<void>((resolve, reject) => {
@@ -27,7 +28,7 @@ export class UsbLogDownloadWorker {
         exitError = error;
         exitTimer = setTimeout((): void => {
           this.thread = undefined;
-          reject(new Error('USB 日志工作线程未能确认退出。'));
+          reject(new Error(translate('USB 日志工作线程未能确认退出。')));
         }, 3000);
         try {
           thread.terminate();
@@ -41,7 +42,7 @@ export class UsbLogDownloadWorker {
         }
         this.thread = undefined;
         if (!stopping) {
-          reject(new Error('USB 日志工作线程提前退出。'));
+          reject(new Error(translate('USB 日志工作线程提前退出。')));
         } else if (exitError) {
           reject(exitError);
         } else {
@@ -49,10 +50,10 @@ export class UsbLogDownloadWorker {
         }
       };
       thread.onerror = (event: ErrorEvent): void => {
-        stop(new Error(`USB 日志工作线程出错：${event.message}`));
+        stop(new Error(translate('USB 日志工作线程出错：{0}', event.message)));
       };
       thread.onmessageerror = (): void => {
-        stop(new Error('无法读取 USB 日志工作线程的消息。'));
+        stop(new Error(translate('无法读取 USB 日志工作线程的消息。')));
       };
       thread.onmessage = (message: MessageEvents): void => {
         const reply = message.data as UsbLogReply;

@@ -2,6 +2,14 @@
 
 这是面向鸿蒙电脑的 ArkUI 原型。应用支持 USB Host 直连和系统串口，从文件选择器读取本地 `.px4`。当前可选 PX4 FMU v2、v3、v4、v4 Pro、v5、v5X、v6、v6C、v6X，支持引导协议 3–5 和单镜像未签名固件，并按 PX4 官方板号核对所选目标、固件和实际飞控。
 
+## 许可证与商业授权
+
+本项目自有代码采用 [PolyForm Noncommercial 1.0.0](LICENSE)。非商业使用免费，无需另行申请授权。再分发时附上许可证正文或官方链接。
+
+超出公开许可范围的商业使用需要另行获得付费授权。企业内部使用可申请商业许可，随产品交付、贴牌或向客户分发需要另行约定分发权。可在本仓库的 Issues 联系维护者，简述使用场景。
+
+PX4 参数元数据和 XZ Embedded 分别适用各自的许可证。 [PX4 参数元数据许可证](entry/src/main/resources/rawfile/px4-parameters.LICENSE.txt) · [XZ Embedded 许可证](entry/src/main/cpp/xz/COPYING)
+
 ## 构建和安装到本机
 
 1. 在鸿蒙电脑的 **应用市场 → 我的 → 应用尝鲜** 安装 [鸿蒙电脑版 DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio)。工程使用 HarmonyOS SDK 26.0.0。 [DevEco 版本信息](https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/deveco-studio-hmos-new-features-2600/)

@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileUri } from '@kit.CoreFileKit';
 import { loadFirmware } from './Harmony';
@@ -31,8 +32,8 @@ export async function readSelectedFirmware(uri: string, project: boolean,
         continue;
       }
       const detail = cause.code ? `[${cause.code}] ${cause.message}` : cause.message;
-      throw new Error(`无法读取 ${relative}。\n${detail}`);
+      throw new Error(translate('无法读取 {0}。\n{1}', relative, detail));
     }
   }
-  throw new Error(`目录内未找到 ${target.buildName}.px4。已检查 build/${target.buildName}/ 和目录根部。`);
+  throw new Error(translate('目录内未找到 {0}.px4。已检查 build/{1}/ 和目录根部。', target.buildName, target.buildName));
 }

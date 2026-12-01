@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { formatParameterValue, parseParameterInput, Px4ParameterType } from './MavlinkParameters';
 import type { Px4Parameter } from './MavlinkParameters';
 
@@ -63,45 +64,45 @@ export function planParameterImport(text: string, parameters: readonly Px4Parame
     if (!textType || extra !== undefined || !/^\d{1,3}$/.test(system) || !/^\d{1,3}$/.test(component) ||
       !/^\d{1,3}$/.test(textType) || Number(system) < 1 || Number(system) > 255 ||
       Number(component) < 1 || Number(component) > 255 || Number(textType) < 1 || Number(textType) > 255) {
-      throw new Error(`第 ${lineNumber} 行不是有效的 QGC 参数记录。`);
+      throw new Error(translate('第 {0} 行不是有效的 QGC 参数记录。', lineNumber));
     }
     const systemId = Number(system);
     if (plan.sourceSystemId !== 0 && plan.sourceSystemId !== systemId) {
-      throw new Error(`第 ${lineNumber} 行的飞控 ID 与文件中的其他记录不同。`);
+      throw new Error(translate('第 {0} 行的飞控 ID 与文件中的其他记录不同。', lineNumber));
     }
     plan.sourceSystemId = systemId;
     if (Number(component) !== AUTOPILOT_COMPONENT_ID) {
-      plan.skipped.push({ name, reason: `属于组件 ${Number(component)}` });
+      plan.skipped.push({ name, reason: translate('属于组件 {0}', Number(component)) });
       continue;
     }
     if (!/^[A-Za-z0-9_]{1,16}$/.test(name)) {
-      throw new Error(`第 ${lineNumber} 行的 PX4 参数名无效。`);
+      throw new Error(translate('第 {0} 行的 PX4 参数名无效。', lineNumber));
     }
     if (seen.has(name)) {
-      throw new Error(`第 ${lineNumber} 行重复定义了 ${name}。`);
+      throw new Error(translate('第 {0} 行重复定义了 {1}。', lineNumber, name));
     }
     seen.add(name);
     const current = currentByName.get(name);
     if (!current || Number(textType) !== current.type) {
-      plan.skipped.push({ name, reason: current ? '类型与飞控不同' : '飞控没有此参数' });
+      plan.skipped.push({ name, reason: current ? translate('类型与飞控不同') : translate('飞控没有此参数') });
       continue;
     }
     let value: number;
     try {
       value = parseFileValue(textValue, current.type);
     } catch (error) {
-      throw new Error(`第 ${lineNumber} 行 ${name} · ${(error as Error).message}`);
+      throw new Error(translate('第 {0} 行 {1} · {2}', lineNumber, name, (error as Error).message));
     }
     if (value === current.value || Object.is(value, current.value)) {
       plan.unchanged++;
     } else if (!Number.isFinite(value)) {
-      plan.skipped.push({ name, reason: '目标值为 NaN 或无穷大' });
+      plan.skipped.push({ name, reason: translate('目标值为 NaN 或无穷大') });
     } else {
       plan.changes.push({ current, value });
     }
   }
   if (plan.sourceSystemId === 0) {
-    throw new Error('文件中没有参数记录。请选择 QGC 格式的文本参数文件。');
+    throw new Error(translate('文件中没有参数记录。请选择 QGC 格式的文本参数文件。'));
   }
   return plan;
 }

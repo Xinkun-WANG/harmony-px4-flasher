@@ -14,6 +14,7 @@ const { Px4HeartbeatParser, rebootCommand, requestBootloader, requestFirmwareReb
 const { encodeMavlink1, encodeMavlink2, MavlinkStreamParser, synchronizePx4Time } =
   require(path.join(build, 'MavlinkFtp.js'));
 const { formatVehicleClock, monitorPx4Vehicle } = require(path.join(build, 'MavlinkVehicle.js'));
+const { setUiLanguage, translateFor, UiLanguage } = require(path.join(build, 'I18n.js'));
 const { FLASH_CONNECT_RETRY_MS, FIRMWARE_TARGETS, isSupportedPx4Usb, isSupportedPx4UsbId,
   projectFirmwareCandidates, retryFor } = require(path.join(build, 'Workflow.js'));
 
@@ -22,6 +23,18 @@ function referenceCrc(image, size) {
   flash.set(image);
   return ~crc32(flash, 0xffffffff) >>> 0;
 }
+
+test('uses the selected UI language for formatted status text and protocol errors', t => {
+  t.after(() => setUiLanguage(UiLanguage.Chinese));
+  const template = '板号 {0} · {1} 字节 · {2}';
+  assert.equal(translateFor(UiLanguage.English, template, 53, 1024, '{0}'),
+    'Board ID 53 · 1024 bytes · {0}');
+  assert.equal(translateFor(UiLanguage.Chinese, template, 53, 1024, 'test'), '板号 53 · 1024 字节 · test');
+  setUiLanguage(UiLanguage.English);
+  assert.throws(() => parsePackage('{}'), /Invalid firmware package/);
+  setUiLanguage(UiLanguage.Chinese);
+  assert.throws(() => parsePackage('{}'), /固件包格式无效/);
+});
 
 class MockBootloader {
   constructor(boardId = 53, corruptCrc = false) {

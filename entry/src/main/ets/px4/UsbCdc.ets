@@ -1,3 +1,4 @@
+import { getUiLanguage, translate, translateFor, UiLanguage } from './I18n';
 import { BusinessError, usbManager } from '@kit.BasicServicesKit';
 import type { UsbLogTransport } from './Harmony';
 import { isSupportedPx4Usb } from './Workflow';
@@ -16,12 +17,12 @@ export enum UsbLogReadMode {
   Native,
 }
 
-export function usbLogReadModeLabel(mode: UsbLogReadMode): string {
+export function usbLogReadModeLabel(mode: UsbLogReadMode, language: UiLanguage = getUiLanguage()): string {
   switch (mode) {
-    case UsbLogReadMode.AsyncSingle: return '异步 1 个';
-    case UsbLogReadMode.AsyncQueued: return `异步 ${STREAM_ASYNC_DEPTH} 个`;
-    case UsbLogReadMode.Native: return '原生批量';
-    default: return '原版单请求';
+    case UsbLogReadMode.AsyncSingle: return translateFor(language, '异步 1 个');
+    case UsbLogReadMode.AsyncQueued: return translateFor(language, '异步 {0} 个', STREAM_ASYNC_DEPTH);
+    case UsbLogReadMode.Native: return translateFor(language, '原生批量');
+    default: return translateFor(language, '原版单请求');
   }
 }
 
@@ -52,10 +53,10 @@ class AsyncReadSlot {
     const status = result?.status;
     const timedOut = status === usbManager.UsbTransferStatus.TRANSFER_TIMED_OUT;
     if (!Number.isInteger(count) || count < 0 || count > this.buffer.length) {
-      const failure = new Error(`USB 异步 Bulk IN 返回无效长度 ${count}。`);
+      const failure = new Error(translate('USB 异步 Bulk IN 返回无效长度 {0}。', count));
       this.finish({ count: 0, ended, timedOut: false, error: failure });
     } else if (!timedOut && (error || status !== usbManager.UsbTransferStatus.TRANSFER_COMPLETED)) {
-      const failure = error ?? new Error(`USB 异步 Bulk IN 返回状态 ${status}。`);
+      const failure = error ?? new Error(translate('USB 异步 Bulk IN 返回状态 {0}。', status));
       this.finish({ count: 0, ended, timedOut: false, error: failure });
     } else {
       this.finish({ count, ended, timedOut });
@@ -83,13 +84,13 @@ export function findPx4Devices(): Readonly<usbManager.USBDevice>[] {
 export function cdcInterfaces(device: usbManager.USBDevice): CdcInterfaces {
   // Supported PX4 flight stacks and bootloaders expose one CDC ACM function.
   if (device.configs.length !== 1) {
-    throw new Error('PX4 USB 配置数量异常。');
+    throw new Error(translate('PX4 USB 配置数量异常。'));
   }
   const interfaces = device.configs[0].interfaces.filter(iface => iface.alternateSetting === 0);
   const controls = interfaces.filter(iface => iface.clazz === 0x02 && iface.subClass === 0x02);
   const dataInterfaces = interfaces.filter(iface => iface.clazz === 0x0a);
   if (controls.length !== 1 || dataInterfaces.length !== 1) {
-    throw new Error('未找到唯一一组 CDC ACM 控制和数据接口。');
+    throw new Error(translate('未找到唯一一组 CDC ACM 控制和数据接口。'));
   }
   const data = dataInterfaces[0];
   const bulk = usbManager.UsbEndpointTransferType.TRANSFER_TYPE_BULK;
@@ -98,7 +99,7 @@ export function cdcInterfaces(device: usbManager.USBDevice): CdcInterfaces {
   const output = data.endpoints.find(endpoint => endpoint.type === bulk &&
     endpoint.direction === usbManager.USBRequestDirection.USB_REQUEST_DIR_TO_DEVICE);
   if (!input || !output || input.maxPacketSize < 8 || input.maxPacketSize > 1024) {
-    throw new Error('CDC ACM 数据接口缺少有效的 Bulk IN 或 Bulk OUT 端点。');
+    throw new Error(translate('CDC ACM 数据接口缺少有效的 Bulk IN 或 Bulk OUT 端点。'));
   }
   return { control: controls[0], data, input, output };
 }
@@ -135,7 +136,7 @@ export class UsbCdc implements UsbLogTransport {
 
   static async ensureAccess(name: string): Promise<void> {
     if (!usbManager.hasRight(name) && !await usbManager.requestRight(name)) {
-      throw new Error('未获得设备访问授权。');
+      throw new Error(translate('未获得设备访问授权。'));
     }
   }
 
@@ -144,34 +145,34 @@ export class UsbCdc implements UsbLogTransport {
     const current = findPx4Devices().find(candidate => candidate.name === device.name &&
       candidate.busNum === device.busNum && candidate.devAddress === device.devAddress);
     if (!current) {
-      throw new Error('所选飞控已重新枚举，请刷新 USB 设备。');
+      throw new Error(translate('所选飞控已重新枚举，请刷新 USB 设备。'));
     }
     const cdc = cdcInterfaces(current);
     let session: UsbCdc | undefined;
-    let step = '申请 USB 设备访问';
+    let step = translate('申请 USB 设备访问');
     try {
       await UsbCdc.ensureAccess(current.name);
-      step = '打开 USB 设备';
+      step = translate('打开 USB 设备');
       session = new UsbCdc(usbManager.connectDevice(current), cdc);
 
-      step = '接管 CDC ACM 控制接口';
+      step = translate('接管 CDC ACM 控制接口');
       session.claim(cdc.control);
-      step = '接管 CDC ACM 数据接口';
+      step = translate('接管 CDC ACM 数据接口');
       session.claim(cdc.data);
 
-      step = '设置 CDC 串口参数';
+      step = translate('设置 CDC 串口参数');
       const line = new Uint8Array(7);
       new DataView(line.buffer).setUint32(0, 115200, true);
       line[6] = 8; // 8 data bits, no parity, one stop bit.
       await session.control(0x20, 0, line);
-      step = '启用 CDC DTR/RTS';
+      step = translate('启用 CDC DTR/RTS');
       await session.control(0x22, 0x03, new Uint8Array(0));
       return session;
     } catch (error) {
       await session?.close();
       const cause = error as BusinessError;
       const code = cause.code ? `[${cause.code}] ` : '';
-      throw new Error(`${step}失败。\n${code}${cause.message}`);
+      throw new Error(translate('{0}失败。\n{1}{2}', step, code, cause.message));
     }
   }
 
@@ -179,7 +180,7 @@ export class UsbCdc implements UsbLogTransport {
     // The selected PX4 interface can be attached to the OS CDC ACM driver.
     const result = usbManager.claimInterface(this.pipe, iface, true);
     if (result !== 0) {
-      throw new Error(`接口 ${iface.id} 返回 ${result}。`);
+      throw new Error(translate('接口 {0} 返回 {1}。', iface.id, result));
     }
     this.claimed.push(iface);
   }
@@ -195,7 +196,7 @@ export class UsbCdc implements UsbLogTransport {
     };
     const count = await usbManager.usbControlTransfer(this.pipe, params, 1000);
     if (count !== data.length) {
-      throw new Error(`USB 控制请求 0x${request.toString(16)} 返回 ${count}。`);
+      throw new Error(translate('USB 控制请求 0x{0} 返回 {1}。', request.toString(16), count));
     }
   }
 
@@ -204,7 +205,7 @@ export class UsbCdc implements UsbLogTransport {
       return;
     }
     if (mode !== UsbLogReadMode.Bulk && typeof usbManager.usbSubmitTransfer !== 'function') {
-      throw new Error('当前系统未提供异步 Bulk IN。请在 USB 接收模式中选择原版单请求。');
+      throw new Error(translate('当前系统未提供异步 Bulk IN。请在 USB 接收模式中选择原版单请求。'));
     }
     this.streamMode = mode;
     this.streaming = true;
@@ -213,12 +214,12 @@ export class UsbCdc implements UsbLogTransport {
 
   takeStreamDiagnostics(): string {
     const wait = this.streamMode === UsbLogReadMode.Bulk ?
-      `调用内 ${this.streamReadMs} ms · 调用间隔累计 ${this.streamReadGapMs} ms` :
-      `请求等待累计 ${this.streamReadMs} ms（可重叠） · 待完成请求峰值 ${this.streamInFlightPeak}`;
-    const result = `USB · Bulk IN · ${this.streamReadBytes} 字节 / ${this.streamReads} 次读取` +
-      ` · 超时 ${this.streamTimeouts} 次 · ${usbLogReadModeLabel(this.streamMode)} · ${wait}` +
-      ` · 接收队列峰值 ${this.streamPeakBytes} 字节` +
-      ` · 端点包长 ${this.cdc.input.maxPacketSize} 字节`;
+      translate('调用内 {0} ms · 调用间隔累计 {1} ms', this.streamReadMs, this.streamReadGapMs) :
+      translate('请求等待累计 {0} ms（可重叠） · 待完成请求峰值 {1}', this.streamReadMs, this.streamInFlightPeak);
+    const result = translate('USB · Bulk IN · {0} 字节 / {1} 次读取', this.streamReadBytes, this.streamReads) +
+      translate(' · 超时 {0} 次 · {1} · {2}', this.streamTimeouts, usbLogReadModeLabel(this.streamMode), wait) +
+      translate(' · 接收队列峰值 {0} 字节', this.streamPeakBytes) +
+      translate(' · 端点包长 {0} 字节', this.cdc.input.maxPacketSize);
     this.streamReads = 0;
     this.streamReadBytes = 0;
     this.streamTimeouts = 0;
@@ -278,7 +279,7 @@ export class UsbCdc implements UsbLogTransport {
       for (const read of pending) {
         if (now - read.started >= STREAM_CALLBACK_WATCHDOG_MS) {
           read.slot.finish({
-            count: 0, ended: now, timedOut: false, error: new Error('USB 异步 Bulk IN 未返回完成回调。'),
+            count: 0, ended: now, timedOut: false, error: new Error(translate('USB 异步 Bulk IN 未返回完成回调。')),
           });
         }
       }
@@ -342,7 +343,7 @@ export class UsbCdc implements UsbLogTransport {
     } catch (error) {
       slot.finish({ count: 0, ended: Date.now(), timedOut: false, error: error as Error });
       const failure = error as BusinessError;
-      throw new Error(`无法提交 USB 异步 Bulk IN（${failure.code ?? '未知错误'}）。${failure.message}`);
+      throw new Error(translate('无法提交 USB 异步 Bulk IN（{0}）。{1}', failure.code ?? translate('未知错误'), failure.message));
     }
     this.streamInFlightPeak = Math.max(this.streamInFlightPeak, this.streamInFlight);
     return { slot, started, completion };
@@ -355,7 +356,7 @@ export class UsbCdc implements UsbLogTransport {
       this.streamTimeouts++;
     }
     if (!Number.isInteger(count) || count < 0 || count > packet.length) {
-      throw new Error(`USB Bulk IN 端点 0x${this.cdc.input.address.toString(16)} 返回 ${count}。`);
+      throw new Error(translate('USB Bulk IN 端点 0x{0} 返回 {1}。', this.cdc.input.address.toString(16), count));
     }
     if (count > 0) {
       this.streamQueue.push(packet.slice(0, count));
@@ -401,7 +402,7 @@ export class UsbCdc implements UsbLogTransport {
         throw this.streamError;
       }
       if (this.closed) {
-        throw new Error('USB 直连已关闭。');
+        throw new Error(translate('USB 直连已关闭。'));
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
@@ -435,7 +436,7 @@ export class UsbCdc implements UsbLogTransport {
 
   async read(buffer: Uint8Array, timeoutMs: number): Promise<number> {
     if (this.closed) {
-      throw new Error('USB 直连已关闭。');
+      throw new Error(translate('USB 直连已关闭。'));
     }
     if (this.streaming) {
       return this.readStreaming(buffer, timeoutMs);
@@ -451,7 +452,7 @@ export class UsbCdc implements UsbLogTransport {
         return 0;
       }
       if (count < 0 || count > packet.length) {
-        throw new Error(`USB Bulk IN 端点 0x${this.cdc.input.address.toString(16)} 返回 ${count}。`);
+        throw new Error(translate('USB Bulk IN 端点 0x{0} 返回 {1}。', this.cdc.input.address.toString(16), count));
       }
       this.received = packet.subarray(0, count);
     }
@@ -463,7 +464,7 @@ export class UsbCdc implements UsbLogTransport {
 
   write(buffer: Uint8Array, timeoutMs: number): Promise<number> {
     if (this.closed) {
-      return Promise.reject(new Error('USB 直连已关闭。'));
+      return Promise.reject(new Error(translate('USB 直连已关闭。')));
     }
     return usbManager.bulkTransfer(this.pipe, this.cdc.output, buffer, timeoutMs);
   }

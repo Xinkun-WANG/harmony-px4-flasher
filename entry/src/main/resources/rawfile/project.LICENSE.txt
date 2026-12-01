@@ -1,0 +1,12 @@
+鸿蒙px4工具箱
+
+本项目自有代码采用 PolyForm Noncommercial License 1.0.0。
+https://polyformproject.org/licenses/noncommercial/1.0.0
+
+非商业使用免费，无需另行申请授权。
+超出公开许可范围的商业使用需要另行获得付费授权。
+商业授权可在项目仓库的 Issues 联系维护者。
+
+第三方组件各自适用随包提供的许可证。
+PX4 参数元数据见 px4-parameters.LICENSE.txt。
+XZ Embedded 见 xz-embedded.LICENSE.txt。

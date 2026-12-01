@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { fileIo } from '@kit.CoreFileKit';
 import type { LogSink } from './MavlinkFtp';
 
@@ -31,10 +32,10 @@ export class HarmonyLogWriter implements LogSink {
 
   async write(offset: number, data: Uint8Array): Promise<void> {
     if (this.closed) {
-      throw new Error('日志输出文件已关闭。');
+      throw new Error(translate('日志输出文件已关闭。'));
     }
     if (offset < 0 || offset > 0xffffffff) {
-      throw new Error(`日志输出偏移无效：${offset}。`);
+      throw new Error(translate('日志输出偏移无效：{0}。', offset));
     }
     if (offset !== this.outputOffset) {
       await this.flush();
@@ -67,7 +68,7 @@ export class HarmonyLogWriter implements LogSink {
       new Uint8Array(chunk).set(this.buffer.subarray(written, this.buffered));
       const count = await this.random.write(chunk);
       if (count <= 0 || count > chunk.byteLength) {
-        throw new Error('日志文件写入不完整。');
+        throw new Error(translate('日志文件写入不完整。'));
       }
       written += count;
     }
@@ -80,7 +81,7 @@ export class HarmonyLogWriter implements LogSink {
     const size = (await fileIo.stat(this.file.fd)).size;
     await this.close();
     if (size !== expectedSize) {
-      throw new Error(`日志文件尺寸不完整：预期 ${expectedSize} 字节，实际 ${size} 字节。`);
+      throw new Error(translate('日志文件尺寸不完整：预期 {0} 字节，实际 {1} 字节。', expectedSize, size));
     }
   }
 

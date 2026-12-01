@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 export interface Px4ParameterChoice {
   value: number;
   description: string;
@@ -73,7 +74,7 @@ export function metadataFtpPath(uri: string): string | undefined {
 export function parameterMetadataFile(json: string): ParameterMetadataFile | undefined {
   const root: unknown = JSON.parse(json);
   if (!root || typeof root !== 'object' || !('metadataTypes' in root) || !Array.isArray(root.metadataTypes)) {
-    throw new Error('PX4 组件元数据格式无效。');
+    throw new Error(translate('PX4 组件元数据格式无效。'));
   }
   for (const entry of root.metadataTypes as unknown[]) {
     if (!entry || typeof entry !== 'object') {
@@ -95,7 +96,7 @@ export function parameterMetadataFile(json: string): ParameterMetadataFile | und
 export function parseParameterMetadata(json: string): Map<string, Px4ParameterInfo> {
   const root: unknown = JSON.parse(json);
   if (!root || typeof root !== 'object' || !('parameters' in root) || !Array.isArray(root.parameters)) {
-    throw new Error('PX4 参数说明格式无效。');
+    throw new Error(translate('PX4 参数说明格式无效。'));
   }
   const result = new Map<string, Px4ParameterInfo>();
   for (const entry of root.parameters as unknown[]) {
@@ -128,5 +129,5 @@ export function parseParameterMetadata(json: string): Map<string, Px4ParameterIn
 }
 
 export function parameterGroup(info?: Px4ParameterInfo): string {
-  return info?.group || '未分类';
+  return info?.group || translate('未分类');
 }

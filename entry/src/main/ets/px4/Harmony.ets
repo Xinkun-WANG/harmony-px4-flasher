@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { util } from '@kit.ArkTS';
 import { BusinessError, serial, serialManager, zlib } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -21,7 +22,7 @@ export class HarmonySerial implements HarmonyTransport {
 
   static async connect(portId: number): Promise<HarmonySerial> {
     if (!serialManager.hasSerialRight(portId) && !await serialManager.requestSerialRight(portId)) {
-      throw new Error('串口授权未通过。');
+      throw new Error(translate('串口授权未通过。'));
     }
     serialManager.open(portId);
     try {
@@ -126,7 +127,7 @@ export class SystemSerial implements HarmonyTransport {
       });
     }
     if (this.closed || this.overflow) {
-      throw new Error(this.closed ? '系统串口已关闭。' : '系统串口接收缓冲区已满，请重新检测端口。');
+      throw new Error(this.closed ? translate('系统串口已关闭。') : translate('系统串口接收缓冲区已满，请重新检测端口。'));
     }
     const count = Math.min(this.received.length, buffer.length);
     if (count > 0) {
@@ -157,14 +158,14 @@ export async function loadFirmware(uri: string, expectedBoardId: number): Promis
   try {
     const size = (await fileIo.stat(file.fd)).size;
     if (size <= 0 || size > MAX_PACKAGE_BYTES) {
-      throw new Error('固件文件为空或超过 12 MiB。');
+      throw new Error(translate('固件文件为空或超过 12 MiB。'));
     }
     bytes = new Uint8Array(size);
     for (let offset = 0; offset < size;) {
       const chunk = new ArrayBuffer(Math.min(65536, size - offset));
       const count = await fileIo.read(file.fd, chunk, { offset });
       if (count <= 0) {
-        throw new Error('固件文件读取不完整。');
+        throw new Error(translate('固件文件读取不完整。'));
       }
       bytes.set(new Uint8Array(chunk, 0, count), offset);
       offset += count;
@@ -179,7 +180,7 @@ export async function loadFirmware(uri: string, expectedBoardId: number): Promis
   const dest = new ArrayBuffer(metadata.image_size);
   const output = await zlib.createZipSync().uncompress(dest, source);
   if (output.status !== 0 || output.destLen !== metadata.image_size) {
-    throw new Error('固件解压失败或尺寸不符。');
+    throw new Error(translate('固件解压失败或尺寸不符。'));
   }
   return makeFirmware(metadata, new Uint8Array(dest));
 }

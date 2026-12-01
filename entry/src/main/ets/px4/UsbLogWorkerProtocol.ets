@@ -1,6 +1,7 @@
 import type { LogDownloadEvent } from './LogDownload';
 import type { Px4LogFile } from './MavlinkFtp';
 import type { UsbLogReadMode } from './UsbCdc';
+import type { UiLanguage } from './I18n';
 
 export enum UsbLogCommandKind {
   Connect,
@@ -13,6 +14,7 @@ export interface UsbLogOptions {
   bus: number;
   address: number;
   mode: UsbLogReadMode;
+  language: UiLanguage;
   files: Px4LogFile[];
   uris: string[];
 }

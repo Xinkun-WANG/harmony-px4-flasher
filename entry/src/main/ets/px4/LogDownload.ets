@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { HarmonyLogWriter } from './LogFile';
 import type { Cancellation, MavlinkFtpClient, Px4LogFile } from './MavlinkFtp';
 import type { UsbLogTransport } from './Harmony';
@@ -22,12 +23,12 @@ export type LogDownloadReporter = (event: LogDownloadEvent) => void;
 export async function downloadLogBatch(client: MavlinkFtpClient, usb: UsbLogTransport | undefined, files: Px4LogFile[],
   uris: string[], cancellation: Cancellation, report: LogDownloadReporter): Promise<void> {
   if (usb) {
-    report({ kind: LogDownloadEventKind.Status, message: '正在检查飞控支持的日志传输方式…' });
+    report({ kind: LogDownloadEventKind.Status, message: translate('正在检查飞控支持的日志传输方式…') });
     await client.prepareLogData(files, cancellation);
   }
   for (let index = 0; index < files.length; index++) {
     if (cancellation.cancelled) {
-      throw new Error('日志下载已取消。');
+      throw new Error(translate('日志下载已取消。'));
     }
     const file = files[index];
     const uri = uris[index];
@@ -46,7 +47,7 @@ export async function downloadLogBatch(client: MavlinkFtpClient, usb: UsbLogTran
         if (mark !== lastMark) {
           lastMark = mark;
           const percent = Math.floor(100 * completed / total);
-          log(`Download ${index + 1}/${files.length} · ${percent}% · ${completed.toLocaleString()} / ${total.toLocaleString()} 字节`);
+          log(translate('Download {0}/{1} · {2}% · {3} / {4} 字节', index + 1, files.length, percent, completed.toLocaleString(), total.toLocaleString()));
         } else if (now - lastUpdate < 100) {
           return;
         }
@@ -63,13 +64,13 @@ export async function downloadLogBatch(client: MavlinkFtpClient, usb: UsbLogTran
         try {
           await output.close();
         } catch (error) {
-          log(`关闭输出文件：${(error as Error).message}`);
+          log(translate('关闭输出文件：{0}', (error as Error).message));
         }
       }
     }
     const seconds = Math.max((Date.now() - started) / 1000, 0.001);
     const speed = file.size / 1024 / seconds;
-    log(`Download 完成 · ${seconds.toFixed(1)} 秒 · ${speed.toFixed(1)} KiB/s · 文件尺寸校验通过`);
+    log(translate('Download 完成 · {0} 秒 · {1} KiB/s · 文件尺寸校验通过', seconds.toFixed(1), speed.toFixed(1)));
     report({ kind: LogDownloadEventKind.FileDone, index, bytes: file.size });
   }
 }

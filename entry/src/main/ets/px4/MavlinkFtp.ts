@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { flashCrc, writeAll } from './Protocol';
 import type { SerialTransport } from './Protocol';
 import { metadataFtpPath, parameterMetadataFile } from './ParameterMetadata';
@@ -148,7 +149,7 @@ class FtpFailure extends Error {
   code: number;
 
   constructor(code: number, opcode: number, errno?: number) {
-    super(`FTP 命令 ${opcode} 失败：${ftpError(code)}${errno === undefined ? '' : `（errno ${errno}）`}。`);
+    super(translate('FTP 命令 {0} 失败：{1}{2}。', opcode, ftpError(code), errno === undefined ? '' : `（errno ${errno}）`));
     this.code = code;
   }
 }
@@ -204,7 +205,7 @@ function crcExtra(messageId: number): number | undefined {
 export function encodeMavlink2(messageId: number, payload: Uint8Array, sequence: number,
   systemId: number = 255, componentId: number = 190): Uint8Array {
   if (messageId < 0 || messageId > 0xffffff || payload.length > 255) {
-    throw new Error('MAVLink 消息参数无效。');
+    throw new Error(translate('MAVLink 消息参数无效。'));
   }
   let payloadLength = payload.length;
   while (payloadLength > 1 && payload[payloadLength - 1] === 0) {
@@ -224,7 +225,7 @@ export function encodeMavlink2(messageId: number, payload: Uint8Array, sequence:
 export function encodeMavlink1(messageId: number, payload: Uint8Array, sequence: number,
   systemId: number = 255, componentId: number = 190): Uint8Array {
   if (messageId < 0 || messageId > 255 || payload.length > 255) {
-    throw new Error('MAVLink 1 消息参数无效。');
+    throw new Error(translate('MAVLink 1 消息参数无效。'));
   }
   const checksumOffset = 6 + payload.length;
   const frame = new Uint8Array(checksumOffset + 2);
@@ -395,9 +396,9 @@ export function decodeText(data: Uint8Array): string {
 }
 
 function ftpError(code: number): string {
-  const errors: string[] = ['无错误', '未知失败', '文件系统错误', '数据尺寸无效', '会话无效', '无可用会话',
-    '已到达文件末尾', '未知命令', '文件已存在', '文件受保护', '文件不存在'];
-  return errors[code] ?? `错误 ${code}`;
+  const errors: string[] = [translate('无错误'), translate('未知失败'), translate('文件系统错误'), translate('数据尺寸无效'), translate('会话无效'), translate('无可用会话'),
+    translate('已到达文件末尾'), translate('未知命令'), translate('文件已存在'), translate('文件受保护'), translate('文件不存在')];
+  return errors[code] ?? translate('错误 {0}', code);
 }
 
 function joinPath(parent: string, name: string): string {
@@ -478,7 +479,7 @@ export class MavlinkFrameReader {
       const chunk = this.readBuffer;
       const count = await this.transport.read(chunk, Math.max(1, Math.min(250, remaining)));
       if (count < 0 || count > chunk.length) {
-        throw new Error(`串口返回无效的读取长度 ${count}。`);
+        throw new Error(translate('串口返回无效的读取长度 {0}。', count));
       }
       if (count > 0) {
         this.frames = this.parser.push(chunk.subarray(0, count));
@@ -508,14 +509,14 @@ export async function waitForPx4Heartbeat(reader: MavlinkFrameReader, deadline: 
 export async function offerPx4SystemTime(heartbeat: MavlinkFrame,
   send: (payload: Uint8Array) => Promise<void>): Promise<string> {
   if (heartbeat.signed) {
-    return '已跳过授时，暂不支持带 MAVLink 签名的连接。';
+    return translate('已跳过授时，暂不支持带 MAVLink 签名的连接。');
   }
   if (((heartbeat.payload[6] ?? 0) & 0x80) !== 0) {
-    return '飞控已解锁，已跳过授时。';
+    return translate('飞控已解锁，已跳过授时。');
   }
   const unixMicros = Date.now() * 1000;
   if (!Number.isSafeInteger(unixMicros) || unixMicros < 978307200000000) {
-    return '鸿蒙设备的系统时间无效，已跳过授时。';
+    return translate('鸿蒙设备的系统时间无效，已跳过授时。');
   }
   const payload = new Uint8Array(12);
   const view = new DataView(payload.buffer);
@@ -524,9 +525,9 @@ export async function offerPx4SystemTime(heartbeat: MavlinkFrame,
   // PX4 only uses time_unix_usec to set its clock. Leave time_boot_ms at zero.
   try {
     await send(payload);
-    return '已通过 MAVLink 发送鸿蒙设备时间。';
+    return translate('已通过 MAVLink 发送鸿蒙设备时间。');
   } catch (error) {
-    return `授时发送失败 · ${(error as Error).message}`;
+    return translate('授时发送失败 · {0}', (error as Error).message);
   }
 }
 
@@ -535,7 +536,7 @@ export async function synchronizePx4Time(transport: SerialTransport): Promise<st
   if (frame) {
     return offerPx4SystemTime(frame, payload => writeAll(transport, encodeMavlink2(SYSTEM_TIME_ID, payload, 0)));
   }
-  throw new Error('未收到 PX4 MAVLink 心跳。请确认飞控处于 PX4 运行态。');
+  throw new Error(translate('未收到 PX4 MAVLink 心跳。请确认飞控处于 PX4 运行态。'));
 }
 
 export class MavlinkFtpClient {
@@ -578,7 +579,7 @@ export class MavlinkFtpClient {
         continue;
       }
       if (((frame.payload[6] ?? 0) & 0x80) !== 0) {
-        throw new Error('飞控已解锁，无法操作日志。请先解除武装。');
+        throw new Error(translate('飞控已解锁，无法操作日志。请先解除武装。'));
       }
       const firstConnection = this.targetSystemId === 0;
       this.targetSystemId = frame.systemId;
@@ -590,7 +591,7 @@ export class MavlinkFtpClient {
       }
       return;
     }
-    throw new Error('没有收到 PX4 MAVLink 心跳。日志下载需要飞控运行 PX4，而不是停留在引导程序。');
+    throw new Error(translate('没有收到 PX4 MAVLink 心跳。日志下载需要飞控运行 PX4，而不是停留在引导程序。'));
   }
 
   async listLogFiles(): Promise<Px4LogFile[]> {
@@ -677,7 +678,7 @@ export class MavlinkFtpClient {
           this.checkCancelled(cancellation);
           reopens++;
           this.prepared = false;
-          this.diagnostic?.(`FTP 会话失效 · 已保存 ${state.bytesWritten} 字节 · 重新打开续传（${reopens}/${MAX_FTP_REOPENS}）`);
+          this.diagnostic?.(translate('FTP 会话失效 · 已保存 {0} 字节 · 重新打开续传（{1}/{2}）', state.bytesWritten, reopens, MAX_FTP_REOPENS));
           await this.prepareDownload(cancellation);
           await this.openLogFile(file, cancellation);
           failures = 0;
@@ -686,21 +687,21 @@ export class MavlinkFtpClient {
         if (state.bytesWritten === before && state.expectedOffset === beforeExpected) {
           failures++;
           if (failures >= 5) {
-            throw new Error(`日志下载在 ${state.bytesWritten} / ${file.size} 字节处连续超时。`);
+            throw new Error(translate('日志下载在 {0} / {1} 字节处连续超时。', state.bytesWritten, file.size));
           }
         } else {
           failures = 0;
         }
       }
       if (state.bytesWritten !== file.size || state.missing.length !== 0) {
-        throw new Error('日志下载结束后仍存在未补齐的数据块。');
+        throw new Error(translate('日志下载结束后仍存在未补齐的数据块。'));
       }
       progress(file.size, file.size);
     } finally {
       await this.terminateFtp();
-      this.diagnostic?.(`已写入 ${state.bytesWritten} / ${file.size} 字节 · 起始偏移 ${offset} · 突发请求 ${state.burstRequests} 次 · 空等超时 ${state.burstTimeouts} 次` +
-        `（${state.burstTimeoutMs} ms） · ReadFile ${state.readRequests} 次 / ${state.readBytes} 字节 / ${state.readMs} ms` +
-        ` · 重开会话 ${reopens} 次 · MAVLink 校验失败 ${this.frameReader.checksumErrors - checksumErrors} 次`);
+      this.diagnostic?.(translate('已写入 {0} / {1} 字节 · 起始偏移 {2} · 突发请求 {3} 次 · 空等超时 {4} 次', state.bytesWritten, file.size, offset, state.burstRequests, state.burstTimeouts) +
+        translate('（{0} ms） · ReadFile {1} 次 / {2} 字节 / {3} ms', state.burstTimeoutMs, state.readRequests, state.readBytes, state.readMs) +
+        translate(' · 重开会话 {0} 次 · MAVLink 校验失败 {1} 次', reopens, this.frameReader.checksumErrors - checksumErrors));
     }
   }
 
@@ -709,7 +710,7 @@ export class MavlinkFtpClient {
     this.requireAck(opened, false);
     const actualSize = this.openedFileSize(opened);
     if (actualSize !== file.size || actualSize < 16) {
-      throw new Error(`日志尺寸已变化或文件无效：目录记录 ${file.size} 字节，打开后为 ${actualSize} 字节。`);
+      throw new Error(translate('日志尺寸已变化或文件无效：目录记录 {0} 字节，打开后为 {1} 字节。', file.size, actualSize));
     }
   }
 
@@ -738,14 +739,14 @@ export class MavlinkFtpClient {
         const count = view.getUint16(10, true);
         const id = view.getUint16(8, true);
         if (count === 0 || count > 10000 || (total > 0 && total !== count) || id >= count) {
-          this.logDataUnavailable('飞控返回的 LOG_ENTRY 无效');
+          this.logDataUnavailable(translate('飞控返回的 LOG_ENTRY 无效'));
           return;
         }
         total = count;
         entries.set(id, { id, time: view.getUint32(0, true), size: view.getUint32(4, true) });
       }
       if (entries.size === 0) {
-        this.logDataUnavailable('飞控未返回 LOG_ENTRY');
+        this.logDataUnavailable(translate('飞控未返回 LOG_ENTRY'));
         return;
       }
 
@@ -754,7 +755,7 @@ export class MavlinkFtpClient {
       const index = decodeText(await this.readFtpSample('/fs/microsd/logdata.txt', cancellation));
       const lines = index.trimEnd().split('\n');
       if (lines.length !== total) {
-        this.logDataUnavailable('飞控日志索引与 LOG_ENTRY 数量不同');
+        this.logDataUnavailable(translate('飞控日志索引与 LOG_ENTRY 数量不同'));
         return;
       }
       const pattern = /^(\d+) (\d+) \/fs\/microsd\/log\/(.+\.ulg)$/i;
@@ -770,16 +771,16 @@ export class MavlinkFtpClient {
         const unmatched = files.find(file => file.size >= LOG_DATA_MIN_FILE_BYTES &&
           matched.get(file.relativePath)?.size !== file.size);
         if (unmatched) {
-          this.logDataUnavailable(`日志索引无法匹配 ${unmatched.relativePath}`);
+          this.logDataUnavailable(translate('日志索引无法匹配 {0}', unmatched.relativePath));
         }
       }
       this.logDataEntries = matched;
-      this.diagnostic?.(`LOG_DATA · 已核对 ${matched.size} 个日志路径`);
+      this.diagnostic?.(translate('LOG_DATA · 已核对 {0} 个日志路径', matched.size));
     } catch (error) {
       if (error instanceof LogTransferStopped || !this.allowDownloadFallback) {
         throw error;
       }
-      this.logDataUnavailable(`无法核对飞控日志索引 · ${(error as Error).message}`);
+      this.logDataUnavailable(translate('无法核对飞控日志索引 · {0}', (error as Error).message));
     } finally {
       await this.endLogData();
     }
@@ -789,14 +790,14 @@ export class MavlinkFtpClient {
     if (!this.allowDownloadFallback) {
       throw new Error(`LOG_DATA · ${message}`);
     }
-    this.diagnostic?.(`LOG_DATA · ${message}，使用 FTP。`);
+    this.diagnostic?.(translate('LOG_DATA · {0}，使用 FTP。', message));
   }
 
   private async readFtpSample(path: string, cancellation?: Cancellation, fileSize?: number): Promise<Uint8Array> {
     try {
       const size = await this.openReadOnly(path, cancellation);
       if (size <= 0 || (fileSize === undefined ? size > MAX_LOG_INDEX_BYTES : size !== fileSize)) {
-        throw new Error('FTP 文件尺寸与预期不符。');
+        throw new Error(translate('FTP 文件尺寸与预期不符。'));
       }
       return await this.readOpenedFtpFile(fileSize === undefined ? size : Math.min(size, FTP_DATA_LENGTH),
         5000, cancellation);
@@ -810,7 +811,7 @@ export class MavlinkFtpClient {
       await this.initialize();
     }
     if (this.targetSystemId !== systemId) {
-      throw new Error('飞控系统 ID 已变化。');
+      throw new Error(translate('飞控系统 ID 已变化。'));
     }
     // PX4 can replay the previous FTP response when a new client reuses its sequence number.
     this.expectedIncomingSeqNumber = Math.floor(Math.random() * 0x8000);
@@ -822,27 +823,27 @@ export class MavlinkFtpClient {
         const general = await this.readMetadataFile(generalPath, 5000);
         metadata = parameterMetadataFile(decode(general));
         if (!metadata) {
-          this.diagnostic?.('组件索引未给出板载参数文件。');
+          this.diagnostic?.(translate('组件索引未给出板载参数文件。'));
         }
       } else {
-        this.diagnostic?.('飞控未返回可用的组件索引路径。');
+        this.diagnostic?.(translate('飞控未返回可用的组件索引路径。'));
       }
     } catch (error) {
       if (error instanceof LogTransferStopped) {
         throw error;
       }
-      this.diagnostic?.(`组件索引读取或解析失败 · ${(error as Error).message}`);
+      this.diagnostic?.(translate('组件索引读取或解析失败 · {0}', (error as Error).message));
     }
     if (!metadata) {
-      this.diagnostic?.(`检查 PX4 标准板载路径 · ${PARAMETER_METADATA_PATH}`);
+      this.diagnostic?.(translate('检查 PX4 标准板载路径 · {0}', PARAMETER_METADATA_PATH));
     }
     const data = await this.readMetadataFile(metadata?.path ?? PARAMETER_METADATA_PATH, 30000);
     if (metadata?.crc !== undefined) {
       const actual = flashCrc(data, data.length);
       if (actual !== metadata.crc) {
-        throw new Error(`PX4 参数说明文件的 CRC 校验失败（收到 ${actual.toString(16)}，预期 ${metadata.crc.toString(16)}）。`);
+        throw new Error(translate('PX4 参数说明文件的 CRC 校验失败（收到 {0}，预期 {1}）。', actual.toString(16), metadata.crc.toString(16)));
       }
-      this.diagnostic?.('板载参数说明 CRC 校验通过。');
+      this.diagnostic?.(translate('板载参数说明 CRC 校验通过。'));
     }
     return data;
   }
@@ -858,13 +859,13 @@ export class MavlinkFtpClient {
     const end = uri.indexOf(0);
     const path = metadataFtpPath(decodeText(end < 0 ? uri : uri.subarray(0, end)));
     if (path) {
-      this.diagnostic?.(`组件消息 ${messageId} · ${path}`);
+      this.diagnostic?.(translate('组件消息 {0} · {1}', messageId, path));
     }
     return path;
   }
 
   private async readMetadataFile(path: string, timeout: number): Promise<Uint8Array> {
-    this.diagnostic?.(`正在读取板载文件 · ${path}`);
+    this.diagnostic?.(translate('正在读取板载文件 · {0}', path));
     try {
       let size: number;
       try {
@@ -873,17 +874,17 @@ export class MavlinkFtpClient {
         if (!(error instanceof FtpFailure) || error.code !== NO_SESSIONS_AVAILABLE) {
           throw error;
         }
-        this.diagnostic?.('FTP 无可用会话，清理后重试。');
+        this.diagnostic?.(translate('FTP 无可用会话，清理后重试。'));
         const reset = await this.request(RESET_SESSIONS, 0, 0, new Uint8Array(0), 900, 1);
         this.requireAck(reset, false);
         size = await this.openReadOnly(path, undefined, 1);
       }
       try {
         if (size <= 0 || size > 1024 * 1024) {
-          throw new Error(`板载说明文件大小无效（${size} 字节）。`);
+          throw new Error(translate('板载说明文件大小无效（{0} 字节）。', size));
         }
         const data = await this.readOpenedFtpFile(size, timeout, undefined, 2);
-        this.diagnostic?.(`板载文件已收到 · ${path} · ${size} 字节`);
+        this.diagnostic?.(translate('板载文件已收到 · {0} · {1} 字节', path, size));
         return data;
       } finally {
         await this.terminateFtp();
@@ -911,13 +912,13 @@ export class MavlinkFtpClient {
       const length = Math.min(FTP_DATA_LENGTH, data.length - offset);
       const remaining = deadline - Date.now();
       if (remaining < retries + 1) {
-        throw new Error(`FTP 文件读取超时（${offset}/${size} 字节）。`);
+        throw new Error(translate('FTP 文件读取超时（{0}/{1} 字节）。', offset, size));
       }
       const reply = await this.request(READ_FILE, 0, offset, new Uint8Array(0),
         Math.min(1500, Math.floor(remaining / (retries + 1))), retries, length, cancellation);
       this.requireAck(reply, false);
       if (reply.offset !== offset || reply.data.length === 0 || reply.data.length > length) {
-        throw new Error('FTP 文件分块无效。');
+        throw new Error(translate('FTP 文件分块无效。'));
       }
       data.set(reply.data, offset);
       offset += reply.data.length;
@@ -935,7 +936,7 @@ export class MavlinkFtpClient {
       if (error instanceof LogTransferStopped) {
         throw error;
       }
-      this.logDataUnavailable(`无法核对文件样本 · ${(error as Error).message}`);
+      this.logDataUnavailable(translate('无法核对文件样本 · {0}', (error as Error).message));
       return;
     }
 
@@ -955,7 +956,7 @@ export class MavlinkFtpClient {
         const length = Math.min(offset === 0 ? LOG_PROBE_BYTES : LOG_WINDOW_BYTES, file.size - offset);
         const window = await this.readLogDataWindow(id, offset, length, stats, cancellation);
         if (offset === 0 && !this.matchesLogDataSample(window, sample)) {
-          this.logDataUnavailable('试传未取得匹配的文件样本');
+          this.logDataUnavailable(translate('试传未取得匹配的文件样本'));
           this.logDataDisabled = true;
           break;
         }
@@ -970,7 +971,7 @@ export class MavlinkFtpClient {
           progress(received.bytesWritten, file.size);
         }
         if (!window.complete) {
-          this.logDataUnavailable(`区间未补齐 · 已保留 ${received.bytesWritten - before} / ${length} 字节`);
+          this.logDataUnavailable(translate('区间未补齐 · 已保留 {0} / {1} 字节', received.bytesWritten - before, length));
           this.logDataDisabled = true;
           break;
         }
@@ -980,15 +981,15 @@ export class MavlinkFtpClient {
       const seconds = Math.max((Date.now() - started) / 1000, 0.001);
       const first = stats.initial;
       const repair = stats.repair;
-      const firstSpeed = first.elapsedMs > 0 ? ` · 首轮有效 ${(1000 * first.bytes / 1024 / first.elapsedMs).toFixed(1)} KiB/s` : '';
-      this.diagnostic?.(`LOG_DATA 诊断 · 首轮 ${first.requests} 次 / ${first.bytes} 新字节 / ${first.elapsedMs} ms` +
-        `（等首个新包 ${first.firstDataMs} ms） · 补读 ${repair.requests} 次 / ${repair.bytes} 新字节` +
-        ` / ${repair.elapsedMs} ms（等首个新包 ${repair.firstDataMs} ms） · 等包到期 ${stats.timeouts} 次` +
-        ` · 区间内重复帧 ${stats.duplicates} · CRC 失败 ${this.frameReader.checksumErrors - checksumErrors}` +
-        ` · 本地写入 ${stats.writeMs} ms${firstSpeed}`);
+      const firstSpeed = first.elapsedMs > 0 ? translate(' · 首轮有效 {0} KiB/s', (1000 * first.bytes / 1024 / first.elapsedMs).toFixed(1)) : '';
+      this.diagnostic?.(translate('LOG_DATA 诊断 · 首轮 {0} 次 / {1} 新字节 / {2} ms', first.requests, first.bytes, first.elapsedMs) +
+        translate('（等首个新包 {0} ms） · 补读 {1} 次 / {2} 新字节', first.firstDataMs, repair.requests, repair.bytes) +
+        translate(' / {0} ms（等首个新包 {1} ms） · 等包到期 {2} 次', repair.elapsedMs, repair.firstDataMs, stats.timeouts) +
+        translate(' · 区间内重复帧 {0} · CRC 失败 {1}', stats.duplicates, this.frameReader.checksumErrors - checksumErrors) +
+        translate(' · 本地写入 {0} ms{1}', stats.writeMs, firstSpeed));
       const requests = first.requests + repair.requests;
-      this.diagnostic?.(`LOG_DATA · ${received.bytesWritten} 字节 / ${file.size} · ${requests} 次区间请求` +
-        ` · ${seconds.toFixed(1)} 秒 · ${(received.bytesWritten / 1024 / seconds).toFixed(1)} KiB/s`);
+      this.diagnostic?.(translate('LOG_DATA · {0} 字节 / {1} · {2} 次区间请求', received.bytesWritten, file.size, requests) +
+        translate(' · {0} 秒 · {1} KiB/s', seconds.toFixed(1), (received.bytesWritten / 1024 / seconds).toFixed(1)));
     }
   }
 
@@ -1142,7 +1143,7 @@ export class MavlinkFtpClient {
   private async walkLogDirectory(root: string, relative: string, depth: number, includeAllFiles: boolean,
     cancellation?: Cancellation): Promise<Px4LogFile[]> {
     if (depth > 4) {
-      throw new Error('日志目录层级过深。');
+      throw new Error(translate('日志目录层级过深。'));
     }
     const path = relative ? joinPath(root, relative) : root;
     const entries = await this.listDirectory(path, cancellation);
@@ -1158,7 +1159,7 @@ export class MavlinkFtpClient {
         files.push({ path: joinPath(root, child), name: entry.name, relativePath: child, size: entry.size });
       }
       if (files.length > 10000) {
-        throw new Error('日志文件数量超过 10000，已停止枚举。');
+        throw new Error(translate('日志文件数量超过 10000，已停止枚举。'));
       }
     }
     return files;
@@ -1205,7 +1206,7 @@ export class MavlinkFtpClient {
         result.push({ type, name: fields[0], size });
       }
       if (count === 0) {
-        throw new Error('日志目录返回了无法解析的内容。');
+        throw new Error(translate('日志目录返回了无法解析的内容。'));
       }
       offset += count;
     }
@@ -1249,17 +1250,17 @@ export class MavlinkFtpClient {
       }
       const error = response.data[0];
       if (error === UNKNOWN_COMMAND && this.allowDownloadFallback) {
-        this.diagnostic?.('固件不支持 BurstReadFile，回退到 ReadFile 顺序下载。');
+        this.diagnostic?.(translate('固件不支持 BurstReadFile，回退到 ReadFile 顺序下载。'));
         return false;
       }
       if (error === EOF) {
         if (response.sequence !== this.expectedIncomingSeqNumber) {
           this.expectedIncomingSeqNumber = response.sequence;
-          this.diagnostic?.('EOF 序列不连续，按 QGC 规则从数据前沿重新请求。');
+          this.diagnostic?.(translate('EOF 序列不连续，按 QGC 规则从数据前沿重新请求。'));
           return true;
         }
         state.eof = true;
-        this.diagnostic?.(`Burst 正常 EOF · 数据前沿 ${state.expectedOffset} / ${file.size} · 已接收 ${state.bytesWritten}`);
+        this.diagnostic?.(translate('Burst 正常 EOF · 数据前沿 {0} / {1} · 已接收 {2}', state.expectedOffset, file.size, state.bytesWritten));
         return true;
       }
       this.requireAck(response, false);
@@ -1273,7 +1274,7 @@ export class MavlinkFtpClient {
     const available = hole ? hole.length : file.size - offset;
     const length = Math.min(FTP_DATA_LENGTH, available);
     if (length <= 0) {
-      throw new Error('日志缺块状态无效。');
+      throw new Error(translate('日志缺块状态无效。'));
     }
     state.readRequests++;
     const started = Date.now();
@@ -1281,7 +1282,7 @@ export class MavlinkFtpClient {
     state.readMs += Date.now() - started;
     this.requireAck(response, false);
     if (response.offset !== offset || response.data.length === 0 || response.data.length > length) {
-      throw new Error('ReadFile 返回了与缺块不符的数据。');
+      throw new Error(translate('ReadFile 返回了与缺块不符的数据。'));
     }
     if (offset === 0) {
       this.validateUlogHeader(response.data);
@@ -1304,7 +1305,7 @@ export class MavlinkFtpClient {
   private validateUlogHeader(data: Uint8Array): void {
     for (let index = 0; index < ULOG_MAGIC.length; index++) {
       if (data[index] !== ULOG_MAGIC[index]) {
-        throw new Error('下载的文件不是有效的 ULog 日志。');
+        throw new Error(translate('下载的文件不是有效的 ULog 日志。'));
       }
     }
   }
@@ -1340,7 +1341,7 @@ export class MavlinkFtpClient {
     sink: LogSink, progress: DownloadProgress): Promise<void> {
     if (packet.session !== 0 || packet.data.length === 0 || packet.offset >= file.size ||
         packet.offset + packet.data.length > file.size) {
-      throw new Error('FTP 返回了无效的日志分块。');
+      throw new Error(translate('FTP 返回了无效的日志分块。'));
     }
     if (packet.offset === 0) {
       this.validateUlogHeader(packet.data);
@@ -1376,7 +1377,7 @@ export class MavlinkFtpClient {
         return response;
       }
     }
-    throw new Error(`FTP 命令 ${opcode} 响应超时。`);
+    throw new Error(translate('FTP 命令 {0} 响应超时。', opcode));
   }
 
   private requireAck(packet: FtpPacket, allowEof: boolean): void {
@@ -1399,7 +1400,7 @@ export class MavlinkFtpClient {
   private ftpFrame(sequence: number, opcode: number, session: number, offset: number,
     data: Uint8Array, size: number): Uint8Array {
     if (data.length > FTP_DATA_LENGTH || size > 255 || offset < 0 || offset > 0xffffffff) {
-      throw new Error('FTP 请求参数无效。');
+      throw new Error(translate('FTP 请求参数无效。'));
     }
     const payload = new Uint8Array(FILE_TRANSFER_LENGTH);
     payload[0] = 0;
@@ -1426,12 +1427,12 @@ export class MavlinkFtpClient {
 
   private parseFtp(frame: MavlinkFrame): FtpPacket {
     if (frame.signed) {
-      throw new Error('暂不支持带 MAVLink 签名的日志下载。');
+      throw new Error(translate('暂不支持带 MAVLink 签名的日志下载。'));
     }
     const start = 3;
     const size = frame.payload[start + 4] ?? 0;
     if (size > FTP_DATA_LENGTH) {
-      throw new Error('FTP 响应尺寸无效。');
+      throw new Error(translate('FTP 响应尺寸无效。'));
     }
     const end = start + FTP_HEADER_LENGTH + size;
     let payload = frame.payload;
@@ -1484,7 +1485,7 @@ export class MavlinkFtpClient {
       if (frame.messageId === messageId && frame.systemId === this.targetSystemId &&
           frame.componentId === this.targetComponentId) {
         if (frame.signed) {
-          throw new Error('暂不支持带 MAVLink 签名的日志下载。');
+          throw new Error(translate('暂不支持带 MAVLink 签名的日志下载。'));
         }
         return frame;
       }
@@ -1495,7 +1496,7 @@ export class MavlinkFtpClient {
   private checkVehicleArmed(frame: MavlinkFrame): void {
     if (frame.messageId === HEARTBEAT_ID && frame.systemId === this.targetSystemId &&
         frame.payload.length >= 7 && (frame.payload[6] & 0x80) !== 0) {
-      throw new LogTransferStopped('飞控在日志操作期间解锁，已停止传输。');
+      throw new LogTransferStopped(translate('飞控在日志操作期间解锁，已停止传输。'));
     }
   }
 
@@ -1505,7 +1506,7 @@ export class MavlinkFtpClient {
 
   private checkCancelled(cancellation?: Cancellation): void {
     if (cancellation?.cancelled) {
-      throw new LogTransferStopped('日志下载已取消。');
+      throw new LogTransferStopped(translate('日志下载已取消。'));
     }
   }
 }

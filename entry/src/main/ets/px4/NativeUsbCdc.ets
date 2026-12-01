@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { usbManager } from '@kit.BasicServicesKit';
 import nativeUsb from 'libpx4_usb.so';
 import type { UsbLogTransport } from './Harmony';
@@ -20,7 +21,7 @@ export class NativeUsbCdc implements UsbLogTransport {
     try {
       const fd = usbManager.getFileDescriptor(pipe);
       if (!Number.isInteger(fd) || fd < 0 || fd >= 88000000) {
-        throw new Error(`获取 USB 文件描述符失败（${fd}）。`);
+        throw new Error(translate('获取 USB 文件描述符失败（{0}）。', fd));
       }
       const session = nativeUsb.open(fd, cdc.control.id, cdc.data.id, cdc.input.address, cdc.output.address);
       return new NativeUsbCdc(pipe, session);

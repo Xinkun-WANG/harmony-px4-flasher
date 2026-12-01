@@ -1,3 +1,4 @@
+import { setUiLanguage, translate } from '../px4/I18n';
 import { MessageEvents, worker } from '@kit.ArkTS';
 import { downloadLogBatch, LogDownloadEventKind } from '../px4/LogDownload';
 import type { LogDownloadEvent } from '../px4/LogDownload';
@@ -22,16 +23,17 @@ function report(event: LogDownloadEvent): void {
 }
 
 async function run(options: UsbLogOptions): Promise<void> {
+  setUiLanguage(options.language);
   let usb: UsbLogTransport | undefined;
   let failure: string | undefined;
   try {
     if (cancellation.cancelled) {
-      throw new Error('日志下载已取消。');
+      throw new Error(translate('日志下载已取消。'));
     }
     const device = findPx4Devices().find(candidate => candidate.name === options.name &&
       candidate.busNum === options.bus && candidate.devAddress === options.address);
     if (!device) {
-      throw new Error('所选飞控已断开或重新枚举。');
+      throw new Error(translate('所选飞控已断开或重新枚举。'));
     }
     const native = options.mode === UsbLogReadMode.Native;
     if (native) {
@@ -46,13 +48,13 @@ async function run(options: UsbLogOptions): Promise<void> {
     }, native ? 16 * 1024 : 1024, false);
     await client.initialize();
     if (native && !cancellation.cancelled) {
-      report({ kind: LogDownloadEventKind.Status, message: '正在验证原生 USB 收发…' });
+      report({ kind: LogDownloadEventKind.Status, message: translate('正在验证原生 USB 收发…') });
       try {
         await client.prepareDownload(cancellation);
       } catch (error) {
-        throw new Error(`原生 USB 收发验证失败 · ${(error as Error).message}`);
+        throw new Error(translate('原生 USB 收发验证失败 · {0}', (error as Error).message));
       }
-      report({ kind: LogDownloadEventKind.Diagnostic, message: 'USB · 原生收发验证通过' });
+      report({ kind: LogDownloadEventKind.Diagnostic, message: translate('USB · 原生收发验证通过') });
     }
     if (!cancellation.cancelled) {
       await new Promise<void>(resolve => {
@@ -61,7 +63,7 @@ async function run(options: UsbLogOptions): Promise<void> {
       });
     }
     if (cancellation.cancelled) {
-      throw new Error('日志下载已取消。');
+      throw new Error(translate('日志下载已取消。'));
     }
     await downloadLogBatch(client, usb, options.files, options.uris, cancellation, report);
   } catch (error) {

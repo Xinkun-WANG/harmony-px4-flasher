@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { encodeMavlink2, isPx4Heartbeat, MavlinkFrameReader, MavlinkFtpClient, offerPx4SystemTime,
   SYSTEM_TIME_ID } from './MavlinkFtp';
 import { writeAll } from './Protocol';
@@ -31,18 +32,18 @@ interface ParameterReply {
 export function parseParameterInput(text: string, type: Px4ParameterType): number {
   const input = text.trim();
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(input)) {
-    throw new Error('请输入有效的数值。');
+    throw new Error(translate('请输入有效的数值。'));
   }
   const value = Number(input);
   if (type === Px4ParameterType.Int32) {
     if (!/^[+-]?\d+$/.test(input) || !Number.isInteger(value) || value < -2147483648 || value > 2147483647) {
-      throw new Error('请输入 int32 范围内的整数。');
+      throw new Error(translate('请输入 int32 范围内的整数。'));
     }
     return value;
   }
   const rounded = Math.fround(value);
   if (type !== Px4ParameterType.Float32 || !Number.isFinite(rounded)) {
-    throw new Error('请输入 float32 范围内的有限数值。');
+    throw new Error(translate('请输入 float32 范围内的有限数值。'));
   }
   return rounded;
 }
@@ -113,10 +114,10 @@ export class MavlinkParameterClient {
       frame = await this.reader.nextFrame(deadline, this.checkCancelled)) {
       if (isPx4Heartbeat(frame)) {
         if (frame.signed) {
-          throw new Error('暂不支持带 MAVLink 签名的参数操作。');
+          throw new Error(translate('暂不支持带 MAVLink 签名的参数操作。'));
         }
         if (expectedSystemId !== undefined && frame.systemId !== expectedSystemId) {
-          throw new Error('飞控系统 ID 已变化。');
+          throw new Error(translate('飞控系统 ID 已变化。'));
         }
         this.target = frame.systemId;
         this.armed = ((frame.payload[6] ?? 0) & 0x80) !== 0;
@@ -125,7 +126,7 @@ export class MavlinkParameterClient {
         return this.target;
       }
     }
-    throw new Error('未收到 PX4 MAVLink 心跳。请确认飞控处于 PX4 运行态。');
+    throw new Error(translate('未收到 PX4 MAVLink 心跳。请确认飞控处于 PX4 运行态。'));
   }
 
   async list(report?: (received: number, total: number) => void): Promise<Px4Parameter[]> {
@@ -137,7 +138,7 @@ export class MavlinkParameterClient {
         return false;
       }
       if (count !== 0 && reply.count !== count) {
-        throw new Error('飞控参数列表已变化，请重新读取。');
+        throw new Error(translate('飞控参数列表已变化，请重新读取。'));
       }
       count = reply.count;
       const added = !parameters.has(reply.index);
@@ -162,7 +163,7 @@ export class MavlinkParameterClient {
       }
     }
     if (count === 0) {
-      throw new Error('飞控未返回参数列表。');
+      throw new Error(translate('飞控未返回参数列表。'));
     }
 
     for (let index = 0; index < count && parameters.size < count && Date.now() < deadline; index++) {
@@ -179,11 +180,11 @@ export class MavlinkParameterClient {
       }
     }
     if (parameters.size !== count) {
-      throw new Error(`参数读取不完整，收到 ${parameters.size} / ${count} 项。请重新读取。`);
+      throw new Error(translate('参数读取不完整，收到 {0} / {1} 项。请重新读取。', parameters.size, count));
     }
     const result = Array.from(parameters.values()).sort((left, right) => left.name.localeCompare(right.name));
     if (new Set(result.map(parameter => parameter.name)).size !== count) {
-      throw new Error('参数索引和名称不一致，请重新读取。');
+      throw new Error(translate('参数索引和名称不一致，请重新读取。'));
     }
     return result;
   }
@@ -192,7 +193,7 @@ export class MavlinkParameterClient {
     diagnostic: (message: string) => void): Promise<Uint8Array> {
     this.checkCancelled?.();
     if (this.target === 0 || this.armed) {
-      throw new Error('请连接已解除武装的 PX4 飞控后读取板载说明。');
+      throw new Error(translate('请连接已解除武装的 PX4 飞控后读取板载说明。'));
     }
     const ftp = MavlinkFtpClient.onParameterLink(this.transport, this.reader, this.target, diagnostic);
     return ftp.readParameterMetadata(this.target, decode);
@@ -201,12 +202,12 @@ export class MavlinkParameterClient {
   async write(expected: Px4Parameter, value: number): Promise<Px4Parameter> {
     this.requireDisarmed();
     if (!/^[A-Za-z0-9_]{1,16}$/.test(expected.name) || expected.name === '_HASH_CHECK') {
-      throw new Error('参数名称无效。');
+      throw new Error(translate('参数名称无效。'));
     }
     const requested = parseParameterInput(Object.is(value, -0) ? '-0' : value.toString(), expected.type);
     const current = await this.readByName(expected.name);
     if (current.type !== expected.type || !Object.is(current.value, expected.value)) {
-      throw new Error(`${expected.name} 的类型或当前值已变化，请重新读取参数。`);
+      throw new Error(translate('{0} 的类型或当前值已变化，请重新读取参数。', expected.name));
     }
     this.requireDisarmed();
     const payload = new Uint8Array(23);
@@ -224,7 +225,7 @@ export class MavlinkParameterClient {
     await this.waitByName(current.name, Date.now() + REQUEST_TIMEOUT_MS);
     const saved = await this.readByName(current.name);
     if (saved.type !== current.type || saved.value !== requested) {
-      throw new Error(`${current.name} 回读值为 ${formatParameterValue(saved.value, saved.type)}，与请求值不一致。`);
+      throw new Error(translate('{0} 回读值为 {1}，与请求值不一致。', current.name, formatParameterValue(saved.value, saved.type)));
     }
     return saved;
   }
@@ -246,7 +247,7 @@ export class MavlinkParameterClient {
         return result;
       }
     }
-    throw new Error(`读取 ${name} 超时。`);
+    throw new Error(translate('读取 {0} 超时。', name));
   }
 
   private async waitByName(name: string, deadline: number): Promise<Px4Parameter | undefined> {
@@ -269,7 +270,7 @@ export class MavlinkParameterClient {
       }
       if (frame.messageId === PARAM_VALUE) {
         if (frame.signed) {
-          throw new Error('暂不支持带 MAVLink 签名的参数操作。');
+          throw new Error(translate('暂不支持带 MAVLink 签名的参数操作。'));
         }
         const value = parseReply(frame.payload);
         if (value) {
@@ -283,7 +284,7 @@ export class MavlinkParameterClient {
   private send(messageId: number, payload: Uint8Array): Promise<void> {
     this.checkCancelled?.();
     if (this.target === 0) {
-      throw new Error('请先连接 PX4 飞控。');
+      throw new Error(translate('请先连接 PX4 飞控。'));
     }
     const frame = encodeMavlink2(messageId, payload, this.sequence, 255, 190);
     this.sequence = (this.sequence + 1) & 0xff;
@@ -292,7 +293,7 @@ export class MavlinkParameterClient {
 
   private requireDisarmed(): void {
     if (this.armed) {
-      throw new Error('飞控已解锁，停止写入参数。');
+      throw new Error(translate('飞控已解锁，停止写入参数。'));
     }
   }
 }

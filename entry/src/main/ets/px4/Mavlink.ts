@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 import { writeAll } from './Protocol';
 import type { SerialTransport } from './Protocol';
 import { MavlinkFrameReader, SYSTEM_TIME_ID, waitForPx4Heartbeat } from './MavlinkFtp';
@@ -60,7 +61,7 @@ export class Px4HeartbeatParser {
           frame[headerLength + 5] === 12 && frameCrc(frame, checksumOffset, 50) === checksum) {
         this.pending = stream.slice(start);
         if (signed) {
-          throw new Error('检测到签名 MAVLink。请通过飞控控制台进入引导程序。');
+          throw new Error(translate('检测到签名 MAVLink。请通过飞控控制台进入引导程序。'));
         }
         return { systemId, armed: (frame[headerLength + 6] & 0x80) !== 0 };
       }
@@ -108,10 +109,10 @@ export async function requestFirmwareReboot(transport: SerialTransport, systemId
   const uptime = checkBootTime ? await readFlightUptime(reader, systemId) : undefined;
   const heartbeat = await waitForPx4Heartbeat(reader, Date.now() + 6000);
   if (!heartbeat || heartbeat.systemId !== systemId) {
-    throw new Error('未收到参数来源飞控的 MAVLink 心跳。');
+    throw new Error(translate('未收到参数来源飞控的 MAVLink 心跳。'));
   }
   if (heartbeat.signed || ((heartbeat.payload[6] ?? 0) & 0x80) !== 0) {
-    throw new Error(heartbeat.signed ? '暂不支持通过签名 MAVLink 连接重启飞控。' : '飞控已解锁，请解除武装后重试。');
+    throw new Error(heartbeat.signed ? translate('暂不支持通过签名 MAVLink 连接重启飞控。') : translate('飞控已解锁，请解除武装后重试。'));
   }
   await writeAll(transport, rebootCommand(systemId, false));
   // USB can disconnect before the ACK arrives. The caller verifies the restart.
@@ -125,7 +126,7 @@ export async function requestFirmwareReboot(transport: SerialTransport, systemId
         reply.payload[0] === (REBOOT_COMMAND & 0xff) && (reply.payload[1] ?? 0) === (REBOOT_COMMAND >>> 8)) {
       const result = reply.payload[2] ?? 0;
       if (result !== 0 && result !== 5) {
-        throw new Error(`飞控拒绝重启请求（MAV_RESULT ${result}）。`);
+        throw new Error(translate('飞控拒绝重启请求（MAV_RESULT {0}）。', result));
       }
       break;
     }
@@ -138,7 +139,7 @@ export async function confirmFirmwareHeartbeat(transport: SerialTransport, syste
   const reader = new MavlinkFrameReader(transport);
   const heartbeat = await waitForPx4Heartbeat(reader, Date.now() + timeout);
   if (!heartbeat || heartbeat.systemId !== systemId) {
-    throw new Error('未收到原飞控的 PX4 心跳。');
+    throw new Error(translate('未收到原飞控的 PX4 心跳。'));
   }
   return checkBootTime ? readFlightUptime(reader, systemId) : undefined;
 }
@@ -150,16 +151,16 @@ export async function requestBootloader(transport: SerialTransport): Promise<voi
     const chunk = new Uint8Array(512);
     const count = await transport.read(chunk, 500);
     if (count < 0 || count > chunk.length) {
-      throw new Error(`串口返回无效的读取长度 ${count}。`);
+      throw new Error(translate('串口返回无效的读取长度 {0}。', count));
     }
     const heartbeat = parser.push(chunk.subarray(0, count));
     if (heartbeat) {
       if (heartbeat.armed) {
-        throw new Error('飞控已解锁，无法请求重启。请先解除武装。');
+        throw new Error(translate('飞控已解锁，无法请求重启。请先解除武装。'));
       }
       await writeAll(transport, rebootCommand(heartbeat.systemId));
       return;
     }
   }
-  throw new Error('没有收到 PX4 MAVLink 心跳。请核对所选端口，或从飞控控制台执行 reboot -b。');
+  throw new Error(translate('没有收到 PX4 MAVLink 心跳。请核对所选端口，或从飞控控制台执行 reboot -b。'));
 }

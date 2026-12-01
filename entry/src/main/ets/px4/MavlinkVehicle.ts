@@ -1,3 +1,4 @@
+import { getUiLanguage, translate, translateFor, UiLanguage } from './I18n';
 import { commandPayload, COMMAND_LONG, decodeText, encodeMavlink1, encodeMavlink2, isPx4Heartbeat, MavlinkFrameReader,
   offerPx4SystemTime, requestMessagePayload, SYSTEM_TIME_ID, waitForPx4Heartbeat } from './MavlinkFtp';
 import type { Cancellation, MavlinkFrame } from './MavlinkFtp';
@@ -44,26 +45,27 @@ interface StatusTextChunks {
   deadline: number;
 }
 
-export function statusMessageLevel(severity: number): string {
+export function statusMessageLevel(severity: number, language: UiLanguage = getUiLanguage()): string {
   const levels = ['紧急', '警报', '严重', '错误', '警告', '通知', '信息', '调试'];
-  return levels[severity] ?? `级别 ${severity}`;
+  return translateFor(language, levels[severity] ?? '级别 {0}', severity);
 }
 
-export function formatVehicleClock(sample: Px4ClockSample): string {
+export function formatVehicleClock(sample: Px4ClockSample, language: UiLanguage = getUiLanguage()): string {
   const minutes = -new Date(sample.unixMillis).getTimezoneOffset();
   const hours = Math.floor(Math.abs(minutes) / 60).toString().padStart(2, '0');
   const remainder = (Math.abs(minutes) % 60).toString().padStart(2, '0');
   const timezone = `UTC${minutes < 0 ? '-' : '+'}${hours}:${remainder}`;
   const local = new Date(sample.unixMillis + minutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
   const offset = sample.unixMillis - sample.receivedAt;
-  const comparison = Math.abs(offset) < 1000 ? '与本机相差不到 1 秒' :
-    `比本机${offset > 0 ? '快' : '慢'} ${Math.round(Math.abs(offset) / 1000)} 秒`;
+  const comparison = Math.abs(offset) < 1000 ? translateFor(language, '与本机相差不到 1 秒') :
+    translateFor(language, '比本机{0} {1} 秒', translateFor(language, offset > 0 ? '快' : '慢'),
+      Math.round(Math.abs(offset) / 1000));
   return `${local} ${timezone} · ${comparison}`;
 }
 
 function flightMode(payload: Uint8Array): string {
   if (((payload[6] ?? 0) & 1) === 0) {
-    return '未报告';
+    return translate('未报告');
   }
   const main = payload[2] ?? 0;
   const sub = payload[3] ?? 0;
@@ -73,13 +75,13 @@ function flightMode(payload: Uint8Array): string {
     'VTOL 起飞', '外部模式 1', '外部模式 2', '外部模式 3', '外部模式 4', '外部模式 5',
     '外部模式 6', '外部模式 7', '外部模式 8', '航向引导', '下降'];
   if (main === 4) {
-    return autoModes[sub] || `自动 (${sub})`;
+    return translate(autoModes[sub] || '自动 ({0})', sub);
   }
   if (main === 3 && sub > 0) {
     const positionModes = ['', '环绕', '低速定位'];
-    return positionModes[sub] || `定位 (${sub})`;
+    return translate(positionModes[sub] || '定位 ({0})', sub);
   }
-  return mainModes[main] || `模式 ${main}/${sub}`;
+  return translate(mainModes[main] || '模式 {0}/{1}', main, sub);
 }
 
 function batteryStatus(payload: Uint8Array, cells: boolean): string {
@@ -112,9 +114,9 @@ function batteryStatus(payload: Uint8Array, cells: boolean): string {
 function gpsStatus(payload: Uint8Array): string {
   const fix = payload[28] ?? 0;
   const satellites = payload[29] ?? 0;
-  const fixes = ['无 GPS', '未定位', '2D 定位', '3D 定位', 'DGPS', 'RTK 浮点', 'RTK 固定', '静态', 'PPP'];
-  const status = fixes[fix] ?? `定位类型 ${fix}`;
-  return satellites === 255 || fix === 0 ? status : `${status} · ${satellites} 颗`;
+  const fixes = [translate('无 GPS'), translate('未定位'), translate('2D 定位'), translate('3D 定位'), 'DGPS', translate('RTK 浮点'), translate('RTK 固定'), translate('静态'), 'PPP'];
+  const status = fixes[fix] ?? translate('定位类型 {0}', fix);
+  return satellites === 255 || fix === 0 ? status : translate('{0} · {1} 颗', status, satellites);
 }
 
 function firmwareVersion(payload: Uint8Array): string {
@@ -287,7 +289,7 @@ export async function monitorPx4Vehicle(transport: SerialTransport, cancellation
   }
   if (!heartbeat) {
     throw new Error(heartbeatWriteError ?
-      `未收到 PX4 心跳 · 地面站心跳发送失败 · ${heartbeatWriteError}` : '端口已打开，未收到 PX4 MAVLink 心跳。');
+      translate('未收到 PX4 心跳 · 地面站心跳发送失败 · {0}', heartbeatWriteError) : translate('端口已打开，未收到 PX4 MAVLink 心跳。'));
   }
   const vehicle = new VehicleTelemetry(heartbeat);
   report(vehicle.snapshot(Date.now()));
@@ -322,7 +324,7 @@ export async function monitorPx4Vehicle(transport: SerialTransport, cancellation
       }
     }
     if (now >= heartbeatDeadline) {
-      throw new Error('PX4 心跳超时，连接已断开。');
+      throw new Error(translate('PX4 心跳超时，连接已断开。'));
     }
     if (now >= nextUpdate) {
       const status = vehicle.snapshot(now);

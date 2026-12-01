@@ -1,3 +1,4 @@
+import { translate } from './I18n';
 export const MAX_PACKAGE_BYTES = 12 * 1024 * 1024;
 const MAX_FLASH_BYTES = 4 * 1024 * 1024;
 
@@ -40,13 +41,13 @@ export function parsePackage(text: string, expectedBoardId?: number): PackageInf
       info.image_maxsize > MAX_FLASH_BYTES || info.image_maxsize % 4 !== 0 ||
       typeof info.image !== 'string' || info.image.length === 0 ||
       (info.git_identity !== undefined && typeof info.git_identity !== 'string')) {
-    throw new Error('固件包格式无效，或板号、尺寸字段异常。');
+    throw new Error(translate('固件包格式无效，或板号、尺寸字段异常。'));
   }
   if (expectedBoardId !== undefined && info.board_id !== expectedBoardId) {
-    throw new Error(`固件板号 ${info.board_id} 与所选目标板号 ${expectedBoardId} 不一致。请更换目标或固件文件。`);
+    throw new Error(translate('固件板号 {0} 与所选目标板号 {1} 不一致。请更换目标或固件文件。', info.board_id, expectedBoardId));
   }
   if ((info.image_signed !== undefined && info.image_signed !== false) || info.extf_image) {
-    throw new Error('此版本仅支持单镜像的未签名 PX4 固件。');
+    throw new Error(translate('此版本仅支持单镜像的未签名 PX4 固件。'));
   }
   return info;
 }
@@ -54,7 +55,7 @@ export function parsePackage(text: string, expectedBoardId?: number): PackageInf
 export function makeFirmware(metadata: PackageInfo, image: Uint8Array): Firmware {
   if (image.length !== metadata.image_size ||
       (image[0] === 255 && image[1] === 255 && image[2] === 255 && image[3] === 255)) {
-    throw new Error('解压后的固件尺寸或首字无效。');
+    throw new Error(translate('解压后的固件尺寸或首字无效。'));
   }
   const padded = new Uint8Array(Math.ceil(image.length / 4) * 4);
   padded.fill(255);
@@ -66,10 +67,10 @@ export function checkCompatibility(board: BoardInfo, firmware: Firmware): void {
   const info = firmware.metadata;
   if (board.id !== info.board_id ||
       (info.board_revision !== 0 && info.board_revision !== board.revision)) {
-    throw new Error('飞控板号或板卡修订号与固件不匹配。');
+    throw new Error(translate('飞控板号或板卡修订号与固件不匹配。'));
   }
   if (firmware.image.length > board.flashSize || board.flashSize > info.image_maxsize) {
-    throw new Error('引导程序报告的 Flash 容量与固件不匹配。');
+    throw new Error(translate('引导程序报告的 Flash 容量与固件不匹配。'));
   }
 }
 
@@ -124,13 +125,13 @@ export class Px4Bootloader {
     await this.exchange(Uint8Array.of(GET_SYNC, EOC), 0, 700);
     const protocol = await this.readInfo(1);
     if (protocol < 3 || protocol > 5) {
-      throw new Error(`不支持引导协议版本 ${protocol}（支持 3–5）。`);
+      throw new Error(translate('不支持引导协议版本 {0}（支持 3–5）。', protocol));
     }
     const id = await this.readInfo(2);
     const revision = await this.readInfo(3);
     const flashSize = await this.readInfo(4);
     if (flashSize < 4 || flashSize > MAX_FLASH_BYTES || flashSize % 4 !== 0) {
-      throw new Error(`引导程序返回异常的 Flash 容量 ${flashSize}。`);
+      throw new Error(translate('引导程序返回异常的 Flash 容量 {0}。', flashSize));
     }
     return { id, revision, protocol, flashSize };
   }
@@ -166,7 +167,7 @@ export class Px4Bootloader {
     const checksum = await this.exchange(Uint8Array.of(GET_CRC, EOC), 4, 5000);
     const receivedCrc = new DataView(checksum.buffer).getUint32(0, true);
     if (receivedCrc !== expectedCrc) {
-      throw new Error(`Flash CRC 校验失败。预期 0x${expectedCrc.toString(16)}，读到 0x${receivedCrc.toString(16)}。`);
+      throw new Error(translate('Flash CRC 校验失败。预期 0x{0}，读到 0x{1}。', expectedCrc.toString(16), receivedCrc.toString(16)));
     }
 
     progress(FlashPhase.Verify, 100, image.length, receivedCrc);
@@ -174,7 +175,7 @@ export class Px4Bootloader {
     try {
       await this.exchange(Uint8Array.of(REBOOT, EOC), 0, 2000);
     } catch (error) {
-      throw new Error(`Flash CRC 已校验通过，但重启未确认。${(error as Error).message}`);
+      throw new Error(translate('Flash CRC 已校验通过，但重启未确认。{0}', (error as Error).message));
     }
     progress(FlashPhase.Reboot, 100, image.length);
   }
@@ -193,13 +194,13 @@ export class Px4Bootloader {
     while (offset < result.length) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new Error(`引导程序响应超时（命令 0x${command[0].toString(16)}）。`);
+        throw new Error(translate('引导程序响应超时（命令 0x{0}）。', command[0].toString(16)));
       }
       // Use a fresh buffer. Some native APIs write starting at the ArrayBuffer base.
       const chunk = new Uint8Array(result.length - offset);
       const count = await this.transport.read(chunk, Math.min(remaining, 500));
       if (count < 0 || count > chunk.length) {
-        throw new Error(`串口返回无效的读取长度 ${count}。`);
+        throw new Error(translate('串口返回无效的读取长度 {0}。', count));
       }
       result.set(chunk.subarray(0, count), offset);
       offset += count;
@@ -207,7 +208,7 @@ export class Px4Bootloader {
 
     const status = result[length + 1];
     if (result[length] !== 0x12 || status !== 0x10) {
-      throw new Error(`引导程序未确认命令 0x${command[0].toString(16)}（响应 0x${status.toString(16)}）。`);
+      throw new Error(translate('引导程序未确认命令 0x{0}（响应 0x{1}）。', command[0].toString(16), status.toString(16)));
     }
     return result;
   }
@@ -219,12 +220,12 @@ export async function writeAll(transport: SerialTransport, packet: Uint8Array): 
   while (offset < packet.length) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new Error('串口写入超时。');
+      throw new Error(translate('串口写入超时。'));
     }
     const length = packet.length - offset;
     const count = await transport.write(packet.slice(offset), remaining);
     if (count <= 0 || count > length) {
-      throw new Error('串口未完成写入。');
+      throw new Error(translate('串口未完成写入。'));
     }
     offset += count;
   }
